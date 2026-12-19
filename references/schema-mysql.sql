@@ -1,6 +1,7 @@
 -- ============================================================
 -- 简易 ERP 系统建表脚本（MySQL 8.0）
--- 执行方式：mysql -u root -p erp_mvp < schema.sql
+-- 执行方式：mysql -u root -p erp_mvp < schema-mysql.sql
+-- 说明：仅在选择 --db mysql 时使用；PostgreSQL 请用 schema-pgsql.sql
 -- ============================================================
 
 CREATE DATABASE IF NOT EXISTS erp_mvp
@@ -88,7 +89,7 @@ CREATE TABLE IF NOT EXISTS stock_moves (
   id         BIGINT       PRIMARY KEY AUTO_INCREMENT,
   item_id    BIGINT       NOT NULL COMMENT '物料ID',
   move_type  VARCHAR(8)   NOT NULL COMMENT 'in/out/adjust',
-  quantity   DECIMAL(14,3) NOT NULL COMMENT '变动数量（正数）',
+  quantity   DECIMAL(14,3) NOT NULL COMMENT '变动数量（in/out 为正，adjust 可正可负）',
   ref_type   VARCHAR(16)  DEFAULT NULL COMMENT 'purchase/sales/manual',
   ref_id     BIGINT       DEFAULT NULL COMMENT '关联单据ID',
   created_at DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,

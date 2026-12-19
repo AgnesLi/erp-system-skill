@@ -9,12 +9,13 @@
 
 | 约定 | 规则 |
 |------|------|
-| 主键 | `@TableId(type = IdType.AUTO)`，类型 `Long` |
+| 主键 | `@TableId(type = IdType.AUTO)`，类型 `Long`；MySQL 用 `AUTO_INCREMENT`，PostgreSQL 用 `BIGSERIAL` |
 | 表名 | 用 `@TableName("xxx")` 显式声明，不依赖默认驼峰映射 |
 | 字段映射 | 开启 `map-underscore-to-camel-case: true`，Java 驼峰 ↔ 数据库下划线 |
 | 金额/数量 | 统一用 `BigDecimal`，**禁止** `double`/`float` |
-| 时间 | 统一用 `LocalDateTime`，数据库 `DATETIME` |
+| 时间 | 统一用 `LocalDateTime`；MySQL `DATETIME`，PostgreSQL `TIMESTAMP` |
 | Lombok | 实体类用 `@Data`，不加 `@Builder`（避免 Agent 生成时遗漏必填字段校验） |
+| 数据库 | MySQL 8.0 / PostgreSQL 15+ 均支持，实体与 Mapper 代码保持一致，仅建表脚本和连接配置不同 |
 
 ---
 
@@ -33,7 +34,7 @@
 
 **业务约束**
 - 删除前必须检查 `inventory` / `purchase_items` / `sales_items` 是否有引用，有引用则抛异常提示"停用"
-- 若需"停用"语义，先在表加 `active TINYINT` 字段，提供 `disable` 接口，**不要直接删**有引用的物料
+- 若需"停用"语义，先在表加 `active` 字段（MySQL `TINYINT` / PostgreSQL `SMALLINT`），提供 `disable` 接口，**不要直接删**有引用的物料
 - SKU 变更时需排除自身再查重
 
 ---
@@ -47,7 +48,7 @@
 | `warehouse` | String | 仓库名，默认 `"默认仓"` |
 | `quantity` | BigDecimal | 当前库存，**默认 0，不允许负值**（业务层保证） |
 | `safetyStock` | BigDecimal | 安全库存，默认 0 |
-| `updatedAt` | LocalDateTime | 更新时间，数据库 `ON UPDATE` 维护 |
+| `updatedAt` | LocalDateTime | 更新时间，MySQL `ON UPDATE CURRENT_TIMESTAMP`；PostgreSQL 由触发器维护 |
 
 **业务约束**
 - `(item_id, warehouse)` 联合唯一

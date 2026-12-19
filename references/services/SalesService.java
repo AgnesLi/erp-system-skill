@@ -1,11 +1,14 @@
 package com.example.erp.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.example.erp.dto.SalesOrderRequest;
 import com.example.erp.entity.Inventory;
+import com.example.erp.entity.Item;
 import com.example.erp.entity.SalesItem;
 import com.example.erp.entity.SalesOrder;
 import com.example.erp.entity.StockMove;
 import com.example.erp.mapper.InventoryMapper;
+import com.example.erp.mapper.ItemMapper;
 import com.example.erp.mapper.SalesItemMapper;
 import com.example.erp.mapper.SalesOrderMapper;
 import com.example.erp.mapper.StockMoveMapper;
@@ -14,7 +17,11 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ThreadLocalRandom;
 
 /**
  * 销售业务服务。
@@ -30,6 +37,113 @@ public class SalesService {
     private final SalesItemMapper salesItemMapper;
     private final InventoryMapper inventoryMapper;
     private final StockMoveMapper stockMoveMapper;
+    private final ItemMapper itemMapper;
+
+    // ============================================================
+    // 销售单创建 / 查询（供前端可视化管理页面使用）
+    // ============================================================
+
+    /** 新建销售单：校验明细与物料，计算总金额，初始状态固定为 draft，下单不动库存。 */
+    @Transactional(rollbackFor = Exception.class)
+    public SalesOrder createSales(SalesOrderRequest request) {
+        if (request == null) {
+            throw new IllegalArgumentException("请求体不能为空");
+        }
+        if (request.getCustomer() == null || request.getCustomer().isBlank()) {
+            throw new IllegalArgumentException("客户不能为空");
+        }
+        if (request.getItems() == null || request.getItems().isEmpty()) {
+            throw new IllegalArgumentException("销售明细不能为空");
+        }
+
+        String soNo = request.getSoNo() == null || request.getSoNo().isBlank()
+                ? generateNo("SO")
+                : request.getSoNo().trim();
+        Long dup = salesOrderMapper.selectCount(
+                new LambdaQueryWrapper<SalesOrder>().eq(SalesOrder::getSoNo, soNo));
+        if (dup != null && dup > 0) {
+            throw new IllegalStateException("销售单号已存在: " + soNo);
+        }
+
+        BigDecimal total = BigDecimal.ZERO;
+        List<SalesItem> lines = new ArrayList<>();
+        for (SalesOrderRequest.Line line : request.getItems()) {
+            validateLine(line);
+            Item item = itemMapper.selectById(line.getItemId());
+            if (item == null) {
+                throw new IllegalArgumentException("物料不存在: " + line.getItemId());
+            }
+            total = total.add(line.getQuantity().multiply(line.getPrice()));
+            SalesItem entity = new SalesItem();
+            entity.setItemId(line.getItemId());
+            entity.setQuantity(line.getQuantity());
+            entity.setPrice(line.getPrice());
+            lines.add(entity);
+        }
+
+        SalesOrder so = new SalesOrder();
+        so.setSoNo(soNo);
+        so.setCustomer(request.getCustomer().trim());
+        so.setStatus("draft");
+        so.setTotalAmount(total);
+        salesOrderMapper.insert(so);
+
+        for (SalesItem line : lines) {
+            line.setSoId(so.getId());
+            salesItemMapper.insert(line);
+        }
+        return salesOrderMapper.selectById(so.getId());
+    }
+
+    /** 查询销售单列表，支持按状态过滤、按单号/客户模糊搜索。 */
+    public List<SalesOrder> listSales(String status, String keyword) {
+        LambdaQueryWrapper<SalesOrder> wrapper = new LambdaQueryWrapper<>();
+        if (status != null && !status.isBlank()) {
+            wrapper.eq(SalesOrder::getStatus, status);
+        }
+        if (keyword != null && !keyword.isBlank()) {
+            wrapper.and(w -> w.like(SalesOrder::getSoNo, keyword)
+                    .or()
+                    .like(SalesOrder::getCustomer, keyword));
+        }
+        wrapper.orderByDesc(SalesOrder::getId);
+        return salesOrderMapper.selectList(wrapper);
+    }
+
+    /** 查询销售单详情，不存在抛异常。 */
+    public SalesOrder getSales(Long soId) {
+        SalesOrder so = salesOrderMapper.selectById(soId);
+        if (so == null) {
+            throw new IllegalArgumentException("销售单不存在: " + soId);
+        }
+        return so;
+    }
+
+    /** 查询销售单明细行。 */
+    public List<SalesItem> listSalesItems(Long soId) {
+        return salesItemMapper.selectList(
+                new LambdaQueryWrapper<SalesItem>()
+                        .eq(SalesItem::getSoId, soId)
+                        .orderByAsc(SalesItem::getId));
+    }
+
+    private void validateLine(SalesOrderRequest.Line line) {
+        if (line == null || line.getItemId() == null) {
+            throw new IllegalArgumentException("销售明细物料ID不能为空");
+        }
+        if (line.getQuantity() == null || line.getQuantity().compareTo(BigDecimal.ZERO) <= 0) {
+            throw new IllegalArgumentException("销售数量必须大于 0");
+        }
+        if (line.getPrice() == null || line.getPrice().compareTo(BigDecimal.ZERO) < 0) {
+            throw new IllegalArgumentException("销售单价不能为负数");
+        }
+    }
+
+    private String generateNo(String prefix) {
+        String timestamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMddHHmmssSSS"));
+        int suffix = ThreadLocalRandom.current().nextInt(100, 1000);
+        return prefix + timestamp + suffix;
+    }
 
     /**
      * 销售出库：扣减库存、写 out 流水，最后把单据置为 shipped。

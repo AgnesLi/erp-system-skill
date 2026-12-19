@@ -1,11 +1,14 @@
 package com.example.erp.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.example.erp.dto.PurchaseOrderRequest;
 import com.example.erp.entity.Inventory;
+import com.example.erp.entity.Item;
 import com.example.erp.entity.PurchaseItem;
 import com.example.erp.entity.PurchaseOrder;
 import com.example.erp.entity.StockMove;
 import com.example.erp.mapper.InventoryMapper;
+import com.example.erp.mapper.ItemMapper;
 import com.example.erp.mapper.PurchaseItemMapper;
 import com.example.erp.mapper.PurchaseOrderMapper;
 import com.example.erp.mapper.StockMoveMapper;
@@ -14,7 +17,11 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ThreadLocalRandom;
 
 /**
  * 采购业务服务。
@@ -30,6 +37,113 @@ public class PurchaseService {
     private final PurchaseItemMapper purchaseItemMapper;
     private final InventoryMapper inventoryMapper;
     private final StockMoveMapper stockMoveMapper;
+    private final ItemMapper itemMapper;
+
+    // ============================================================
+    // 采购单创建 / 查询（供前端可视化管理页面使用）
+    // ============================================================
+
+    /** 新建采购单：校验明细与物料，计算总金额，初始状态固定为 draft，下单不动库存。 */
+    @Transactional(rollbackFor = Exception.class)
+    public PurchaseOrder createPurchase(PurchaseOrderRequest request) {
+        if (request == null) {
+            throw new IllegalArgumentException("请求体不能为空");
+        }
+        if (request.getSupplier() == null || request.getSupplier().isBlank()) {
+            throw new IllegalArgumentException("供应商不能为空");
+        }
+        if (request.getItems() == null || request.getItems().isEmpty()) {
+            throw new IllegalArgumentException("采购明细不能为空");
+        }
+
+        String poNo = request.getPoNo() == null || request.getPoNo().isBlank()
+                ? generateNo("PO")
+                : request.getPoNo().trim();
+        Long dup = purchaseOrderMapper.selectCount(
+                new LambdaQueryWrapper<PurchaseOrder>().eq(PurchaseOrder::getPoNo, poNo));
+        if (dup != null && dup > 0) {
+            throw new IllegalStateException("采购单号已存在: " + poNo);
+        }
+
+        BigDecimal total = BigDecimal.ZERO;
+        List<PurchaseItem> lines = new ArrayList<>();
+        for (PurchaseOrderRequest.Line line : request.getItems()) {
+            validateLine(line);
+            Item item = itemMapper.selectById(line.getItemId());
+            if (item == null) {
+                throw new IllegalArgumentException("物料不存在: " + line.getItemId());
+            }
+            total = total.add(line.getQuantity().multiply(line.getPrice()));
+            PurchaseItem entity = new PurchaseItem();
+            entity.setItemId(line.getItemId());
+            entity.setQuantity(line.getQuantity());
+            entity.setPrice(line.getPrice());
+            lines.add(entity);
+        }
+
+        PurchaseOrder po = new PurchaseOrder();
+        po.setPoNo(poNo);
+        po.setSupplier(request.getSupplier().trim());
+        po.setStatus("draft");
+        po.setTotalAmount(total);
+        purchaseOrderMapper.insert(po);
+
+        for (PurchaseItem line : lines) {
+            line.setPoId(po.getId());
+            purchaseItemMapper.insert(line);
+        }
+        return purchaseOrderMapper.selectById(po.getId());
+    }
+
+    /** 查询采购单列表，支持按状态过滤、按单号/供应商模糊搜索。 */
+    public List<PurchaseOrder> listPurchases(String status, String keyword) {
+        LambdaQueryWrapper<PurchaseOrder> wrapper = new LambdaQueryWrapper<>();
+        if (status != null && !status.isBlank()) {
+            wrapper.eq(PurchaseOrder::getStatus, status);
+        }
+        if (keyword != null && !keyword.isBlank()) {
+            wrapper.and(w -> w.like(PurchaseOrder::getPoNo, keyword)
+                    .or()
+                    .like(PurchaseOrder::getSupplier, keyword));
+        }
+        wrapper.orderByDesc(PurchaseOrder::getId);
+        return purchaseOrderMapper.selectList(wrapper);
+    }
+
+    /** 查询采购单详情，不存在抛异常。 */
+    public PurchaseOrder getPurchase(Long poId) {
+        PurchaseOrder po = purchaseOrderMapper.selectById(poId);
+        if (po == null) {
+            throw new IllegalArgumentException("采购单不存在: " + poId);
+        }
+        return po;
+    }
+
+    /** 查询采购单明细行。 */
+    public List<PurchaseItem> listPurchaseItems(Long poId) {
+        return purchaseItemMapper.selectList(
+                new LambdaQueryWrapper<PurchaseItem>()
+                        .eq(PurchaseItem::getPoId, poId)
+                        .orderByAsc(PurchaseItem::getId));
+    }
+
+    private void validateLine(PurchaseOrderRequest.Line line) {
+        if (line == null || line.getItemId() == null) {
+            throw new IllegalArgumentException("采购明细物料ID不能为空");
+        }
+        if (line.getQuantity() == null || line.getQuantity().compareTo(BigDecimal.ZERO) <= 0) {
+            throw new IllegalArgumentException("采购数量必须大于 0");
+        }
+        if (line.getPrice() == null || line.getPrice().compareTo(BigDecimal.ZERO) < 0) {
+            throw new IllegalArgumentException("采购单价不能为负数");
+        }
+    }
+
+    private String generateNo(String prefix) {
+        String timestamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMddHHmmssSSS"));
+        int suffix = ThreadLocalRandom.current().nextInt(100, 1000);
+        return prefix + timestamp + suffix;
+    }
 
     /**
      * 采购收货：把采购明细数量累加进库存，写流水，最后把单据置为 received。

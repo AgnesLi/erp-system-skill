@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ERP-Lite 进销存</title>
+    <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<div class="app-shell">
+    <aside class="sidebar">
+        <div class="brand">
+            <div class="brand-mark">E</div>
+            <div>
+                <h1>ERP-Lite</h1>
+                <span>简易进销存系统</span>
+            </div>
+        </div>
+
+        <nav class="nav" id="nav">
+            <button class="nav-item active" data-page="dashboard">
+                <span class="nav-icon">◈</span>
+                <span>业务概览</span>
+            </button>
+            <button class="nav-item" data-page="items">
+                <span class="nav-icon">▦</span>
+                <span>物料管理</span>
+            </button>
+            <button class="nav-item" data-page="inventory">
+                <span class="nav-icon">◫</span>
+                <span>库存管理</span>
+            </button>
+            <button class="nav-item" data-page="purchases">
+                <span class="nav-icon">↧</span>
+                <span>采购管理</span>
+            </button>
+            <button class="nav-item" data-page="sales">
+                <span class="nav-icon">↥</span>
+                <span>销售管理</span>
+            </button>
+        </nav>
+
+        <div class="sidebar-footer">
+            <span class="status-dot"></span>
+            Spring Boot · 进销存闭环
+        </div>
+    </aside>
+
+    <main class="main">
+        <header class="topbar">
+            <div>
+                <h2 id="pageTitle">业务概览</h2>
+                <p id="pageSubtitle">查看库存健康度与近期单据动态</p>
+            </div>
+            <div class="topbar-actions">
+                <button class="btn btn-ghost" id="refreshBtn" type="button">↻ 刷新</button>
+            </div>
+        </header>
+
+        <section class="content" id="pageContent">
+            <div class="loading-box">正在加载数据...</div>
+        </section>
+    </main>
+</div>
+
+<div class="modal-backdrop hidden" id="modalRoot"></div>
+<div class="toast-root" id="toastRoot"></div>
+
+<script src="/app.js"></script>
+</body>
+</html>

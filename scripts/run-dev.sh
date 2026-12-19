@@ -14,7 +14,7 @@
 #   4. 检查 application.yml 里的 CHANGE_ME 是否未改
 #   5. 执行 mvn spring-boot:run
 #
-# 不做的事：不编译打包、不建表、不启动 MySQL。
+# 不做的事：不编译打包、不建表、不启动数据库（MySQL / PostgreSQL 均由用户自行启动）。
 # ============================================================
 
 set -e
@@ -75,7 +75,7 @@ fi
 
 # ---------- 4. 配置检查 ----------
 if grep -q "CHANGE_ME" src/main/resources/application.yml 2>/dev/null; then
-  echo "[WARN] application.yml 中仍有 CHANGE_ME，请先填写 MySQL 密码" >&2
+  echo "[WARN] application.yml 中仍有 CHANGE_ME，请先填写数据库密码（MySQL / PostgreSQL）" >&2
   echo "       文件位置: src/main/resources/application.yml" >&2
   read -r -p "       仍要继续启动吗？[y/N] " ans
   if [ "$ans" != "y" ] && [ "$ans" != "Y" ]; then
@@ -88,7 +88,8 @@ fi
 echo ""
 echo "============================================================"
 echo " 启动 Spring Boot 开发服务（端口 $PORT）"
-echo " 成功后访问: http://localhost:$PORT/api/items"
+echo " 可视化界面: http://localhost:$PORT/"
+echo " 接口示例:   http://localhost:$PORT/api/items"
 echo " 停止服务: Ctrl+C"
 echo "============================================================"
 echo ""
