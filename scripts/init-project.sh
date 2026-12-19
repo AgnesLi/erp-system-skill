@@ -1,44 +1,46 @@
 #!/bin/bash
 # ============================================================
-# 初始化 Spring Boot + MyBatis-Plus 的 Maven 项目骨架
+# Initialize a Spring Boot + MyBatis-Plus Maven project skeleton
 #
-# 用法：
-#   ./init-project.sh --db mysql my-erp      # 使用 MySQL 8.0
-#   ./init-project.sh --db pgsql my-erp      # 使用 PostgreSQL 15+
-#   ./init-project.sh --db pgsql             # 在当前目录创建 erp-java/
-#   ./init-project.sh --db pgsql /abs/path   # 创建到指定绝对路径
+# Usage:
+#   ./init-project.sh --db mysql my-erp      # MySQL 8.0
+#   ./init-project.sh --db pgsql my-erp      # PostgreSQL 15+
+#   ./init-project.sh --db pgsql             # creates erp-java/ in current dir
+#   ./init-project.sh --db pgsql /abs/path   # create at absolute path
 #
-# 说明：
-#   - 数据库不设默认值，必须显式选择 mysql 或 pgsql（--db 参数或 ERP_DB 环境变量）；
-#     交互式终端下未指定时会提示选择，非交互环境未指定则直接报错退出。
-#   - 生成的 pom.xml 通过 Maven Profile 管理数据库驱动，只激活所选数据库。
+# Notes:
+#   - No default database: mysql or pgsql must be selected explicitly
+#     (--db option or ERP_DB environment variable). Interactive terminals
+#     prompt for a choice; non-interactive runs fail without a selection.
+#   - Generated pom.xml manages database drivers with Maven profiles and
+#     activates only the selected database.
 #
-# 生成内容：
-#   - Maven 标准目录结构（entity/mapper/service/controller/dto/config）
-#   - pom.xml（Java 17 + Spring Boot 3.3 + MyBatis-Plus 3.5.7 + 所选数据库驱动）
-#   - application.yml（所选数据库连接占位，需用户填写密码）
-#   - src/main/resources/static/（可视化前端界面：index.html / styles.css / app.js）
-#   - ErpApplication.java（启动类）
+# Generated files:
+#   - Standard Maven directories (entity/mapper/service/controller/dto/config)
+#   - pom.xml (Java 17 + Spring Boot 3.3 + MyBatis-Plus 3.5.7 + selected DB driver)
+#   - application.yml (selected database connection placeholder; set your password)
+#   - src/main/resources/static/ (visual frontend: index.html / styles.css / i18n.js / app.js)
+#   - ErpApplication.java (entry point)
 #   - .gitignore
 #
-# 注意：本脚本只生成骨架，不建表、不生成业务代码。
-#       建表脚本见 references/schema-mysql.sql / references/schema-pgsql.sql，
-#       业务代码由 Agent 按 SKILL.md 生成。
+# Note: this script only creates the skeleton; it does not run SQL or generate
+#       business code. See references/schema-mysql.sql / schema-pgsql.sql and
+#       SKILL.md for the next steps.
 # ============================================================
 
-set -e  # 任一命令失败立即退出
+set -e  # exit immediately on any command failure
 
 usage() {
   cat <<'EOF'
-用法: ./init-project.sh --db <mysql|pgsql> [项目目录]
+Usage: ./init-project.sh --db <mysql|pgsql> [project-dir]
 
-选项:
-  --db <type>    数据库类型，必填（或通过 ERP_DB 环境变量指定）
+Options:
+  --db <type>    Database type, required (or use ERP_DB env var)
                  mysql  = MySQL 8.0
-                 pgsql  = PostgreSQL 15+（也可写作 postgres / postgresql）
-  -h, --help     显示帮助
+                 pgsql  = PostgreSQL 15+ (also accepts postgres / postgresql)
+  -h, --help     Show this help
 
-示例:
+Examples:
   ./init-project.sh --db mysql my-erp
   ./init-project.sh --db pgsql my-erp
   ERP_DB=pgsql ./init-project.sh my-erp
@@ -48,12 +50,12 @@ EOF
 DB_TYPE="${ERP_DB:-}"
 PROJECT_DIR=""
 
-# ---------- 0. 解析参数 ----------
+# ---------- 0. Parse arguments ----------
 while [ $# -gt 0 ]; do
   case "$1" in
     --db)
       if [ $# -lt 2 ]; then
-        echo "[ERROR] --db 缺少参数值（mysql 或 pgsql）" >&2
+        echo "[ERROR] --db requires a value (mysql or pgsql)" >&2
         exit 1
       fi
       DB_TYPE="$2"
@@ -68,13 +70,13 @@ while [ $# -gt 0 ]; do
       exit 0
       ;;
     -*)
-      echo "[ERROR] 未知参数: $1" >&2
+      echo "[ERROR] Unknown option: $1" >&2
       usage >&2
       exit 1
       ;;
     *)
       if [ -n "$PROJECT_DIR" ]; then
-        echo "[ERROR] 多余的位置参数: $1" >&2
+        echo "[ERROR] Unexpected extra argument: $1" >&2
         usage >&2
         exit 1
       fi
@@ -84,7 +86,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-# 归一化数据库类型
+# Normalize database type
 DB_TYPE=$(echo "$DB_TYPE" | tr '[:upper:]' '[:lower:]')
 case "$DB_TYPE" in
   mysql|mariadb)
@@ -94,28 +96,28 @@ case "$DB_TYPE" in
     DB_TYPE="pgsql"
     ;;
   "")
-    # 交互式终端下提示选择；非交互环境必须显式指定（不设默认数据库）
+    # Interactive terminals prompt; non-interactive runs must specify explicitly
     if [ -t 0 ]; then
-      echo "请选择数据库类型（不设默认值）："
+      echo "Select database type (no default):"
       echo "  1) mysql  - MySQL 8.0"
       echo "  2) pgsql  - PostgreSQL 15+"
-      read -r -p "输入 1 或 2: " DB_CHOICE
+      read -r -p "Enter 1 or 2: " DB_CHOICE
       case "$DB_CHOICE" in
         1) DB_TYPE="mysql" ;;
         2) DB_TYPE="pgsql" ;;
         *)
-          echo "[ERROR] 无效选择: $DB_CHOICE" >&2
+          echo "[ERROR] Invalid choice: $DB_CHOICE" >&2
           exit 1
           ;;
       esac
     else
-      echo "[ERROR] 未指定数据库类型。请使用 --db mysql 或 --db pgsql（不设默认数据库）" >&2
+      echo "[ERROR] Database type not specified. Use --db mysql or --db pgsql (no default database)" >&2
       usage >&2
       exit 1
     fi
     ;;
   *)
-    echo "[ERROR] 不支持的数据库类型: $DB_TYPE（仅支持 mysql 或 pgsql）" >&2
+    echo "[ERROR] Unsupported database type: $DB_TYPE (only mysql or pgsql)" >&2
     exit 1
     ;;
 esac
@@ -124,33 +126,33 @@ PROJECT_DIR=${PROJECT_DIR:-"erp-java"}
 PKG_DIR="src/main/java/com/example/erp"
 BASE_PKG="com.example.erp"
 
-# ---------- 1. 防覆盖检查 ----------
+# ---------- 1. Overwrite protection ----------
 if [ -d "$PROJECT_DIR" ] && [ -n "$(ls -A "$PROJECT_DIR" 2>/dev/null)" ]; then
-  echo "[ERROR] 目录已存在且非空: $PROJECT_DIR" >&2
-  echo "        请换一个目录名，或手动确认后删除该目录再重试。" >&2
+  echo "[ERROR] Directory already exists and is not empty: $PROJECT_DIR" >&2
+  echo "        Choose another directory name, or remove it manually and retry." >&2
   exit 1
 fi
 
-# ---------- 2. 创建目录结构 ----------
+# ---------- 2. Create directory structure ----------
 mkdir -p "$PROJECT_DIR/$PKG_DIR"/{entity,mapper,service,controller,dto,config}
 mkdir -p "$PROJECT_DIR/src/main/resources"
 mkdir -p "$PROJECT_DIR/src/test/java/$BASE_PKG"
 
-# ---------- 3. 生成 pom.xml（按所选数据库激活对应驱动 Profile） ----------
+# ---------- 3. Generate pom.xml (activate driver profile for selected database) ----------
 if [ "$DB_TYPE" = "mysql" ]; then
   MYSQL_ACTIVATION="            <activation>
                 <activeByDefault>true</activeByDefault>
             </activation>"
-  MYSQL_DESC="MySQL 8.0（当前项目所选数据库）"
+  MYSQL_DESC="MySQL 8.0 (selected database)"
   PGSQL_ACTIVATION=""
-  PGSQL_DESC="PostgreSQL 15+（可选，切换时使用 -Ppgsql）"
+  PGSQL_DESC="PostgreSQL 15+ (optional; switch with -Ppgsql)"
 else
   MYSQL_ACTIVATION=""
-  MYSQL_DESC="MySQL 8.0（可选，切换时使用 -Pmysql）"
+  MYSQL_DESC="MySQL 8.0 (optional; switch with -Pmysql)"
   PGSQL_ACTIVATION="            <activation>
                 <activeByDefault>true</activeByDefault>
             </activation>"
-  PGSQL_DESC="PostgreSQL 15+（当前项目所选数据库）"
+  PGSQL_DESC="PostgreSQL 15+ (selected database)"
 fi
 
 cat > "$PROJECT_DIR/pom.xml" <<EOF
@@ -172,7 +174,7 @@ cat > "$PROJECT_DIR/pom.xml" <<EOF
     <artifactId>erp-mvp</artifactId>
     <version>0.0.1-SNAPSHOT</version>
     <name>erp-mvp</name>
-    <description>简易 ERP 系统（Spring Boot + MyBatis-Plus，数据库：${DB_TYPE}）</description>
+    <description>Simple ERP system (Spring Boot + MyBatis-Plus, database: ${DB_TYPE})</description>
 
     <properties>
         <java.version>17</java.version>
@@ -191,14 +193,14 @@ cat > "$PROJECT_DIR/pom.xml" <<EOF
             <artifactId>spring-boot-starter-validation</artifactId>
         </dependency>
 
-        <!-- MyBatis-Plus 必须用 spring-boot3 starter -->
+        <!-- MyBatis-Plus must use the spring-boot3 starter -->
         <dependency>
             <groupId>com.baomidou</groupId>
             <artifactId>mybatis-plus-spring-boot3-starter</artifactId>
             <version>\${mybatis-plus.version}</version>
         </dependency>
 
-        <!-- 数据库驱动由下方 Maven Profile 按所选数据库引入 -->
+        <!-- Database driver is provided by the Maven profile below -->
 
         <dependency>
             <groupId>org.projectlombok</groupId>
@@ -260,7 +262,7 @@ ${PGSQL_ACTIVATION}
 </project>
 EOF
 
-# ---------- 4. 生成 application.yml（按所选数据库配置连接） ----------
+# ---------- 4. Generate application.yml (connection config for selected database) ----------
 if [ "$DB_TYPE" = "mysql" ]; then
   SCHEMA_FILE="references/schema-mysql.sql"
   cat > "$PROJECT_DIR/src/main/resources/application.yml" <<'EOF'
@@ -273,7 +275,7 @@ spring:
   datasource:
     url: jdbc:mysql://localhost:3306/erp_mvp?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai
     username: root
-    password: CHANGE_ME          # ← 改成你的 MySQL 密码
+    password: CHANGE_ME          # <- replace with your MySQL password
     driver-class-name: com.mysql.cj.jdbc.Driver
 
 mybatis-plus:
@@ -296,7 +298,7 @@ spring:
   datasource:
     url: jdbc:postgresql://localhost:5432/erp_mvp
     username: postgres
-    password: CHANGE_ME          # ← 改成你的 PostgreSQL 密码
+    password: CHANGE_ME          # <- replace with your PostgreSQL password
     driver-class-name: org.postgresql.Driver
 
 mybatis-plus:
@@ -309,7 +311,7 @@ mybatis-plus:
 EOF
 fi
 
-# ---------- 5. 生成启动类 ----------
+# ---------- 5. Generate application entry point ----------
 cat > "$PROJECT_DIR/$PKG_DIR/ErpApplication.java" <<EOF
 package $BASE_PKG;
 
@@ -326,7 +328,7 @@ public class ErpApplication {
 }
 EOF
 
-# ---------- 6. 生成 MyBatis-Plus 分页配置 ----------
+# ---------- 6. Generate MyBatis-Plus pagination config ----------
 cat > "$PROJECT_DIR/$PKG_DIR/config/MybatisPlusConfig.java" <<EOF
 package $BASE_PKG.config;
 
@@ -336,9 +338,9 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
 /**
- * MyBatis-Plus 配置：注册分页插件。
- * 不注册分页插件时，selectPage 会返回全量数据（分页失效）。
- * 分页方言由 MyBatis-Plus 根据 JDBC URL 自动识别（MySQL / PostgreSQL 均支持）。
+ * MyBatis-Plus config: register pagination plugin.
+ * Without this plugin selectPage returns all rows (pagination has no effect).
+ * Pagination dialect is auto-detected from JDBC URL (MySQL / PostgreSQL).
  */
 @Configuration
 public class MybatisPlusConfig {
@@ -352,7 +354,7 @@ public class MybatisPlusConfig {
 }
 EOF
 
-# ---------- 7. 生成 .gitignore ----------
+# ---------- 7. Generate .gitignore ----------
 cat > "$PROJECT_DIR/.gitignore" <<'EOF'
 target/
 !.mvn/wrapper/maven-wrapper.jar
@@ -368,41 +370,41 @@ target/
 application-local.yml
 EOF
 
-# ---------- 8. 复制前端可视化界面（静态资源，随 Spring Boot 同端口提供） ----------
+# ---------- 8. Copy visual frontend (static assets served by Spring Boot) ----------
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 FRONTEND_DIR="$SCRIPT_DIR/../references/frontend"
 if [ -d "$FRONTEND_DIR" ]; then
   mkdir -p "$PROJECT_DIR/src/main/resources/static"
   cp -R "$FRONTEND_DIR/." "$PROJECT_DIR/src/main/resources/static/"
-  FRONTEND_STATUS="已复制 references/frontend/ -> src/main/resources/static/"
+  FRONTEND_STATUS="copied references/frontend/ -> src/main/resources/static/"
 else
-  echo "[WARN] 未找到前端模板目录: $FRONTEND_DIR" >&2
-  FRONTEND_STATUS="未复制（请手动复制 references/frontend/* 到 src/main/resources/static/）"
+  echo "[WARN] Frontend template directory not found: $FRONTEND_DIR" >&2
+  FRONTEND_STATUS="not copied (manually copy references/frontend/* to src/main/resources/static/)"
 fi
 
-# ---------- 9. 输出结果 ----------
+# ---------- 9. Print result ----------
 echo ""
 echo "============================================================"
-echo " 项目骨架已创建: $PROJECT_DIR"
-echo " 数据库类型: $DB_TYPE"
-echo " 前端界面: $FRONTEND_STATUS"
+echo " Project skeleton created: $PROJECT_DIR"
+echo " Database type: $DB_TYPE"
+echo " Frontend UI: $FRONTEND_STATUS"
 echo "============================================================"
-echo " 目录结构："
+echo " Directory structure:"
 echo "   $PROJECT_DIR/"
-echo "   ├── pom.xml"
-echo "   ├── .gitignore"
-echo "   └── src/main/"
-echo "       ├── java/$BASE_PKG/"
-echo "       │   ├── ErpApplication.java"
-echo "       │   ├── config/MybatisPlusConfig.java"
-echo "       │   ├── entity/  mapper/  service/  controller/  dto/"
-echo "       └── resources/"
-echo "           ├── application.yml"
-echo "           └── static/  (index.html / styles.css / app.js)"
+echo "   |-- pom.xml"
+echo "   |-- .gitignore"
+echo "   +-- src/main/"
+echo "       |-- java/$BASE_PKG/"
+echo "       |   |-- ErpApplication.java"
+echo "       |   |-- config/MybatisPlusConfig.java"
+echo "       |   +-- entity/  mapper/  service/  controller/  dto/"
+echo "       +-- resources/"
+echo "           |-- application.yml"
+echo "           +-- static/  (index.html / styles.css / i18n.js / app.js)"
 echo ""
-echo " 下一步："
-echo "   1. 编辑 application.yml 填写 $DB_TYPE 密码"
-echo "   2. 执行建表脚本: $SCHEMA_FILE"
+echo " Next steps:"
+echo "   1. Edit application.yml and set the $DB_TYPE password"
+echo "   2. Run schema script: $SCHEMA_FILE"
 echo "   3. cd $PROJECT_DIR && mvn spring-boot:run"
-echo "   4. 浏览器打开可视化界面: http://localhost:8080/"
+echo "   4. Open visual UI: http://localhost:8080/"
 echo "============================================================"

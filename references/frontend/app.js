@@ -1,15 +1,13 @@
 (() => {
     'use strict';
 
-    const PAGE_META = {
-        dashboard: { title: '业务概览', subtitle: '查看库存健康度与近期单据动态' },
-        items: { title: '物料管理', subtitle: '维护物料主数据、SKU 与价格信息' },
-        inventory: { title: '库存管理', subtitle: '实时库存、盘点调整与低库存预警' },
-        purchases: { title: '采购管理', subtitle: '创建采购单并收货入库' },
-        sales: { title: '销售管理', subtitle: '创建销售单并校验库存后出库' }
-    };
+    const DEFAULT_WAREHOUSE = 'DEFAULT';
+    const I18N = window.ERP_I18N || { en: {}, zh: {} };
+    const LANG_STORAGE_KEY = 'erp-lang';
+    const PAGES = ['dashboard', 'items', 'inventory', 'purchases', 'sales'];
 
     const state = {
+        lang: loadLang(),
         page: 'dashboard',
         itemsMap: new Map(),
         itemPage: 1,
@@ -26,7 +24,88 @@
     const modalRoot = document.getElementById('modalRoot');
     const toastRoot = document.getElementById('toastRoot');
 
-    // ---------- 基础工具 ----------
+    // ---------- Language ----------
+    function loadLang() {
+        try {
+            const saved = localStorage.getItem(LANG_STORAGE_KEY);
+            if (saved === 'en' || saved === 'zh') return saved;
+        } catch (e) {
+            // Ignore storage failures (private mode / file protocol)
+        }
+        return 'en';
+    }
+
+    function t(key, vars = {}) {
+        const dict = I18N[state.lang] || {};
+        const fallback = I18N.en || {};
+        let text = dict[key];
+        if (text == null) text = fallback[key];
+        if (text == null) return key;
+        return String(text).replace(/\{(\w+)\}/g, (match, name) => (
+            Object.prototype.hasOwnProperty.call(vars, name) ? String(vars[name]) : match
+        ));
+    }
+
+    function applyStaticText() {
+        document.documentElement.lang = state.lang === 'zh' ? 'zh-CN' : 'en';
+        document.title = t('app.title');
+        document.querySelectorAll('[data-i18n]').forEach(el => {
+            el.textContent = t(el.dataset.i18n);
+        });
+        const langBtn = document.getElementById('langBtn');
+        if (langBtn) {
+            langBtn.title = t('lang.tooltip');
+            langBtn.setAttribute('aria-label', t('lang.tooltip'));
+        }
+    }
+
+    const SERVER_ERROR_RULES = [
+        [/^Item SKU already exists: (.+)$/, m => t('error.skuExists', { value: m[1] })],
+        [/^Item SKU must not be empty$/, () => t('error.skuEmpty')],
+        [/^Item name must not be empty$/, () => t('error.nameEmpty')],
+        [/^Item not found: (.+)$/, m => t('error.itemNotFound', { value: m[1] })],
+        [/^Item has inventory records and cannot be deleted; clear stock or disable it first: (.+)$/, m => t('error.itemHasInventory', { value: m[1] })],
+        [/^Item is referenced by purchase order lines and cannot be deleted: (.+)$/, m => t('error.itemHasPurchase', { value: m[1] })],
+        [/^Item is referenced by sales order lines and cannot be deleted: (.+)$/, m => t('error.itemHasSales', { value: m[1] })],
+        [/^Request body must not be empty$/, () => t('error.bodyEmpty')],
+        [/^Target quantity cannot be negative: (.+)$/, m => t('error.targetNegative', { value: m[1] })],
+        [/^Supplier must not be empty$/, () => t('error.supplierEmpty')],
+        [/^Customer must not be empty$/, () => t('error.customerEmpty')],
+        [/^Purchase order lines must not be empty$/, () => t('error.purchaseLinesEmpty')],
+        [/^Sales order lines must not be empty$/, () => t('error.salesLinesEmpty')],
+        [/^Purchase order no already exists: (.+)$/, m => t('error.poExists', { value: m[1] })],
+        [/^Sales order no already exists: (.+)$/, m => t('error.soExists', { value: m[1] })],
+        [/^Purchase order not found: (.+)$/, m => t('error.poNotFound', { value: m[1] })],
+        [/^Sales order not found: (.+)$/, m => t('error.soNotFound', { value: m[1] })],
+        [/^Purchase quantity must be greater than 0$/, () => t('error.purchaseQtyPositive')],
+        [/^Sales quantity must be greater than 0$/, () => t('error.salesQtyPositive')],
+        [/^Purchase unit price cannot be negative$/, () => t('error.purchasePriceNegative')],
+        [/^Sales unit price cannot be negative$/, () => t('error.salesPriceNegative')],
+        [/^Purchase order already received: (.+)$/, m => t('error.poReceived', { value: m[1] })],
+        [/^Sales order already shipped: (.+)$/, m => t('error.soShipped', { value: m[1] })],
+        [/^Purchase order is cancelled and cannot be received: (.+)$/, m => t('error.poCancelled', { value: m[1] })],
+        [/^Sales order is cancelled and cannot ship: (.+)$/, m => t('error.soCancelled', { value: m[1] })],
+        [/^Purchase order has no lines and cannot be received: (.+)$/, m => t('error.poNoLines', { value: m[1] })],
+        [/^Sales order has no lines and cannot ship: (.+)$/, m => t('error.soNoLines', { value: m[1] })],
+        [/^Insufficient stock for itemId=(.+), available=(.+), required=(.+)$/, m => t('error.insufficientStock', { itemId: m[1], available: m[2], required: m[3] })],
+        [/^Invalid argument: (.+)$/, m => t('error.invalidArgument', { value: m[1] })],
+        [/^Missing required parameter: (.+)$/, m => t('error.missingParam', { value: m[1] })],
+        [/^Invalid parameter type: (.+)$/, m => t('error.invalidParamType', { value: m[1] })],
+        [/^Malformed request body; please check JSON$/, () => t('error.malformedJson')],
+        [/^Validation failed: (.+)$/, m => t('error.validationFailed', { value: m[1] })],
+        [/^Internal server error; please contact the administrator$/, () => t('error.internalServer')]
+    ];
+
+    function localizeServerError(message) {
+        if (state.lang !== 'zh' || typeof message !== 'string') return message;
+        for (const [pattern, make] of SERVER_ERROR_RULES) {
+            const match = message.match(pattern);
+            if (match) return make(match);
+        }
+        return message;
+    }
+
+    // ---------- Utilities ----------
     function esc(value) {
         return String(value == null ? '' : value).replace(/[&<>"']/g, ch => ({
             '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
@@ -34,14 +113,14 @@
     }
 
     function fmtMoney(value) {
-        return '¥' + Number(value || 0).toLocaleString('zh-CN', {
+        return '$' + Number(value || 0).toLocaleString('en-US', {
             minimumFractionDigits: 2,
             maximumFractionDigits: 2
         });
     }
 
     function fmtQty(value) {
-        return Number(value || 0).toLocaleString('zh-CN', {
+        return Number(value || 0).toLocaleString('en-US', {
             maximumFractionDigits: 3
         });
     }
@@ -85,10 +164,10 @@
             }
         }
         if (!res.ok) {
-            const message = (data && typeof data === 'object' && data.message)
+            const rawMessage = (data && typeof data === 'object' && data.message)
                 || (typeof data === 'string' && data)
-                || `请求失败（HTTP ${res.status}）`;
-            throw new Error(message);
+                || t('common.requestFailed', { status: res.status });
+            throw new Error(localizeServerError(rawMessage));
         }
         return data;
     }
@@ -117,7 +196,7 @@
 
     function itemLabel(itemId) {
         const item = itemOf(itemId);
-        return item ? `${item.name}（${item.sku}）` : `物料 #${itemId}`;
+        return item ? `${item.name} (${item.sku})` : t('common.itemFallback', { id: itemId });
     }
 
     function itemOptions(selectedId, priceField) {
@@ -126,14 +205,14 @@
             .map(item => {
                 const selected = Number(item.id) === Number(selectedId) ? 'selected' : '';
                 const price = item[priceField] == null ? 0 : item[priceField];
-                return `<option value="${item.id}" data-price="${esc(price)}" ${selected}>${esc(item.name)}（${esc(item.sku)}）</option>`;
+                return `<option value="${item.id}" data-price="${esc(price)}" ${selected}>${esc(item.name)} (${esc(item.sku)})</option>`;
             });
         return options.join('');
     }
 
     function setHeader(key) {
-        document.getElementById('pageTitle').textContent = PAGE_META[key].title;
-        document.getElementById('pageSubtitle').textContent = PAGE_META[key].subtitle;
+        document.getElementById('pageTitle').textContent = t(`page.${key}.title`);
+        document.getElementById('pageSubtitle').textContent = t(`page.${key}.subtitle`);
         document.querySelectorAll('.nav-item').forEach(btn => {
             btn.classList.toggle('active', btn.dataset.page === key);
         });
@@ -143,27 +222,29 @@
         pageContent.innerHTML = html;
     }
 
-    function emptyRow(colspan, text = '暂无数据') {
-        return `<tr><td colspan="${colspan}"><div class="empty-state"><div class="empty-icon">◌</div>${esc(text)}</div></td></tr>`;
+    function emptyRow(colspan, text = null) {
+        return `<tr><td colspan="${colspan}"><div class="empty-state"><div class="empty-icon">-</div>${esc(text == null ? t('common.noData') : text)}</div></td></tr>`;
     }
 
     function statusBadge(kind, status) {
-        const maps = {
+        const styleMap = {
             purchase: {
-                draft: ['草稿', 'info'],
-                confirmed: ['已确认', 'warning'],
-                received: ['已入库', 'success'],
-                cancelled: ['已取消', 'danger']
+                draft: 'info',
+                confirmed: 'warning',
+                received: 'success',
+                cancelled: 'danger'
             },
             sales: {
-                draft: ['草稿', 'info'],
-                confirmed: ['已确认', 'warning'],
-                shipped: ['已出库', 'success'],
-                cancelled: ['已取消', 'danger']
+                draft: 'info',
+                confirmed: 'warning',
+                shipped: 'success',
+                cancelled: 'danger'
             }
         };
-        const def = (maps[kind] && maps[kind][status]) || [status || '未知', ''];
-        return `<span class="badge ${def[1]}">${esc(def[0])}</span>`;
+        const known = ['draft', 'confirmed', 'received', 'shipped', 'cancelled'];
+        const cls = (styleMap[kind] && styleMap[kind][status]) || '';
+        const label = known.includes(status) ? t('status.' + status) : (status || t('status.unknown'));
+        return `<span class="badge ${cls}">${esc(label)}</span>`;
     }
 
     function paginationHtml(data, label) {
@@ -172,25 +253,25 @@
         const total = Number(data && data.total) || 0;
         return `
             <div class="pagination">
-                <span>${esc(label)}共 ${total} 条 · 第 ${current} / ${pages} 页</span>
+                <span>${esc(t('common.pagination', { label, total, current, pages }))}</span>
                 <div class="pager">
-                    <button type="button" class="btn btn-ghost btn-sm" data-pager="prev" ${current <= 1 ? 'disabled' : ''}>上一页</button>
-                    <button type="button" class="btn btn-ghost btn-sm" data-pager="next" ${current >= pages ? 'disabled' : ''}>下一页</button>
+                    <button type="button" class="btn btn-ghost btn-sm" data-pager="prev" ${current <= 1 ? 'disabled' : ''}>${esc(t('common.previous'))}</button>
+                    <button type="button" class="btn btn-ghost btn-sm" data-pager="next" ${current >= pages ? 'disabled' : ''}>${esc(t('common.next'))}</button>
                 </div>
             </div>`;
     }
 
-    // ---------- 弹窗 ----------
+    // ---------- Modal ----------
     function showModal(options) {
         const {
-            title, content, confirmText = '确定', cancelText = '取消',
+            title, content, confirmText = t('common.confirm'), cancelText = t('common.cancel'),
             wide = false, danger = false, onConfirm = null, onMount = null
         } = options;
         modalRoot.innerHTML = `
             <div class="modal ${wide ? 'wide' : ''}" role="dialog" aria-modal="true">
                 <div class="modal-header">
                     <h3>${esc(title)}</h3>
-                    <button type="button" class="modal-close" data-modal-close aria-label="关闭">&times;</button>
+                    <button type="button" class="modal-close" data-modal-close aria-label="${esc(t('common.close'))}">&times;</button>
                 </div>
                 <form id="modalForm" novalidate>
                     <div class="modal-body">${content}</div>
@@ -233,7 +314,7 @@
                 const keepOpen = await onConfirm(form);
                 if (keepOpen !== true) close();
             } catch (err) {
-                toast(err.message || '操作失败', 'error');
+                toast(err.message || t('common.operationFailed'), 'error');
             } finally {
                 if (submitBtn) submitBtn.disabled = false;
             }
@@ -245,16 +326,16 @@
         return { modal: modalRoot.querySelector('.modal'), close };
     }
 
-    // ---------- 路由 ----------
+    // ---------- Routing ----------
     async function navigate(page) {
-        if (!PAGE_META[page]) return;
+        if (!PAGES.includes(page)) return;
         state.page = page;
         setHeader(page);
         await renderPage();
     }
 
     async function renderPage() {
-        setContent('<div class="loading-box">正在加载数据...</div>');
+        setContent(`<div class="loading-box">${esc(t('common.loading'))}</div>`);
         try {
             if (state.page === 'dashboard') await renderDashboard();
             else if (state.page === 'items') await renderItems();
@@ -262,12 +343,12 @@
             else if (state.page === 'purchases') await renderOrders('purchases');
             else if (state.page === 'sales') await renderOrders('sales');
         } catch (err) {
-            setContent(`<div class="panel"><div class="empty-state"><div class="empty-icon">!</div>${esc(err.message || '加载失败')}</div></div>`);
-            toast(err.message || '加载失败', 'error');
+            setContent(`<div class="panel"><div class="empty-state"><div class="empty-icon">!</div>${esc(err.message || t('common.failedLoad'))}</div></div>`);
+            toast(err.message || t('common.failedLoad'), 'error');
         }
     }
 
-    // ---------- 业务概览 ----------
+    // ---------- Dashboard ----------
     async function renderDashboard() {
         const [items, invPage, lowStock, purchases, sales] = await Promise.all([
             loadItems(),
@@ -290,8 +371,8 @@
             return `
                 <div class="alert-row">
                     <div>
-                        <div class="alert-title">${esc(item ? item.name : '物料 #' + row.itemId)}</div>
-                        <div class="alert-desc">${esc(item ? item.sku : '')} · ${esc(row.warehouse || '默认仓')}</div>
+                        <div class="alert-title">${esc(item ? item.name : t('common.itemFallback', { id: row.itemId }))}</div>
+                        <div class="alert-desc">${esc(item ? item.sku : '')} - ${esc(row.warehouse || DEFAULT_WAREHOUSE)}</div>
                     </div>
                     <div style="text-align:right">
                         <div><span class="badge danger">${fmtQty(quantity)} / ${fmtQty(safety)}</span></div>
@@ -317,38 +398,38 @@
         setContent(`
             <div class="stats-grid">
                 <div class="stat-card">
-                    <div><p class="stat-label">物料总数</p><p class="stat-value">${items.length}</p><p class="stat-hint">已维护 SKU 主数据</p></div>
-                    <div class="stat-icon">▦</div>
+                    <div><p class="stat-label">${esc(t('dash.totalItems'))}</p><p class="stat-value">${items.length}</p><p class="stat-hint">${esc(t('dash.itemRecordsHint'))}</p></div>
+                    <div class="stat-icon">#</div>
                 </div>
                 <div class="stat-card">
-                    <div><p class="stat-label">库存总量</p><p class="stat-value">${fmtQty(totalQty)}</p><p class="stat-hint">${invRecords.length} 条库存记录</p></div>
-                    <div class="stat-icon green">◫</div>
+                    <div><p class="stat-label">${esc(t('dash.totalStock'))}</p><p class="stat-value">${fmtQty(totalQty)}</p><p class="stat-hint">${esc(t('dash.inventoryRecordsHint', { count: invRecords.length }))}</p></div>
+                    <div class="stat-icon green">I</div>
                 </div>
                 <div class="stat-card">
-                    <div><p class="stat-label">低库存预警</p><p class="stat-value">${(lowStock || []).length}</p><p class="stat-hint">低于安全库存需关注</p></div>
+                    <div><p class="stat-label">${esc(t('dash.lowStockAlerts'))}</p><p class="stat-value">${(lowStock || []).length}</p><p class="stat-hint">${esc(t('dash.belowSafetyHint'))}</p></div>
                     <div class="stat-icon ${(lowStock || []).length > 0 ? 'red' : 'green'}">!</div>
                 </div>
                 <div class="stat-card">
-                    <div><p class="stat-label">待处理单据</p><p class="stat-value">${pendingCount}</p><p class="stat-hint">采购 ${pendingPurchases.length} · 销售 ${pendingSales.length}</p></div>
-                    <div class="stat-icon orange">↕</div>
+                    <div><p class="stat-label">${esc(t('dash.pendingOrders'))}</p><p class="stat-value">${pendingCount}</p><p class="stat-hint">${esc(t('dash.pendingOrdersHint', { purchases: pendingPurchases.length, sales: pendingSales.length }))}</p></div>
+                    <div class="stat-icon orange">O</div>
                 </div>
             </div>
 
             <div class="dashboard-grid">
                 <div class="panel">
                     <div class="panel-header">
-                        <h3>低库存预警 <span class="muted">quantity &lt; safety_stock</span></h3>
-                        <button type="button" class="btn btn-ghost btn-sm" id="goInventory">查看库存</button>
+                        <h3>${esc(t('dash.lowStockAlerts'))} <span class="muted">${esc(t('dash.lowStockCondition'))}</span></h3>
+                        <button type="button" class="btn btn-ghost btn-sm" id="goInventory">${esc(t('dash.viewInventory'))}</button>
                     </div>
-                    ${(lowStock || []).length ? `<div class="alert-list">${lowStockRows}</div>` : '<div class="empty-state"><div class="empty-icon">✓</div>当前没有低库存预警</div>'}
+                    ${(lowStock || []).length ? `<div class="alert-list">${lowStockRows}</div>` : `<div class="empty-state"><div class="empty-icon">OK</div>${esc(t('dash.noLowStock'))}</div>`}
                 </div>
                 <div class="panel">
-                    <div class="panel-header"><h3>快捷入口</h3></div>
+                    <div class="panel-header"><h3>${esc(t('dash.quickActions'))}</h3></div>
                     <div class="panel-body" style="display:flex;flex-direction:column;gap:10px">
-                        <button type="button" class="btn btn-primary" data-go="items">＋ 新增 / 管理物料</button>
-                        <button type="button" class="btn btn-ghost" data-go="inventory">调整库存 / 盘点</button>
-                        <button type="button" class="btn btn-ghost" data-go="purchases">创建采购单并收货</button>
-                        <button type="button" class="btn btn-ghost" data-go="sales">创建销售单并出库</button>
+                        <button type="button" class="btn btn-primary" data-go="items">${esc(t('dash.actionItems'))}</button>
+                        <button type="button" class="btn btn-ghost" data-go="inventory">${esc(t('dash.actionInventory'))}</button>
+                        <button type="button" class="btn btn-ghost" data-go="purchases">${esc(t('dash.actionPurchase'))}</button>
+                        <button type="button" class="btn btn-ghost" data-go="sales">${esc(t('dash.actionSales'))}</button>
                     </div>
                 </div>
             </div>
@@ -356,25 +437,25 @@
             <div class="dashboard-grid">
                 <div class="panel">
                     <div class="panel-header">
-                        <h3>最近采购单</h3>
-                        <button type="button" class="btn btn-ghost btn-sm" data-go="purchases">全部采购</button>
+                        <h3>${esc(t('dash.recentPurchases'))}</h3>
+                        <button type="button" class="btn btn-ghost btn-sm" data-go="purchases">${esc(t('dash.allPurchases'))}</button>
                     </div>
                     <div class="table-wrap">
                         <table class="table" style="min-width:420px">
-                            <thead><tr><th>单号 / 供应商</th><th>状态</th><th class="num">金额</th></tr></thead>
-                            <tbody>${recentPurchases || emptyRow(3, '暂无采购单')}</tbody>
+                            <thead><tr><th>${esc(t('dash.orderNoSupplier'))}</th><th>${esc(t('common.status'))}</th><th class="num">${esc(t('common.amount'))}</th></tr></thead>
+                            <tbody>${recentPurchases || emptyRow(3, t('dash.noPurchases'))}</tbody>
                         </table>
                     </div>
                 </div>
                 <div class="panel">
                     <div class="panel-header">
-                        <h3>最近销售单</h3>
-                        <button type="button" class="btn btn-ghost btn-sm" data-go="sales">全部销售</button>
+                        <h3>${esc(t('dash.recentSales'))}</h3>
+                        <button type="button" class="btn btn-ghost btn-sm" data-go="sales">${esc(t('dash.allSales'))}</button>
                     </div>
                     <div class="table-wrap">
                         <table class="table" style="min-width:420px">
-                            <thead><tr><th>单号 / 客户</th><th>状态</th><th class="num">金额</th></tr></thead>
-                            <tbody>${recentSales || emptyRow(3, '暂无销售单')}</tbody>
+                            <thead><tr><th>${esc(t('dash.orderNoCustomer'))}</th><th>${esc(t('common.status'))}</th><th class="num">${esc(t('common.amount'))}</th></tr></thead>
+                            <tbody>${recentSales || emptyRow(3, t('dash.noSales'))}</tbody>
                         </table>
                     </div>
                 </div>
@@ -388,7 +469,7 @@
         if (goInventory) goInventory.addEventListener('click', () => navigate('inventory'));
     }
 
-    // ---------- 物料管理 ----------
+    // ---------- Items ----------
     async function renderItems() {
         const data = await api('/api/items' + query({
             page: state.itemPage,
@@ -396,21 +477,20 @@
             keyword: state.itemKeyword
         }));
         const records = data.records || [];
-        state.itemsMap = new Map();
         await refreshItemsCacheQuietly();
 
         const rows = records.map(item => `
             <tr>
                 <td><div class="cell-main">${esc(item.sku)}</div><div class="cell-sub">#${item.id}</div></td>
-                <td><div class="cell-main">${esc(item.name)}</div><div class="cell-sub">${esc(item.category || '未分类')}</div></td>
-                <td>${esc(item.unit || '个')}</td>
+                <td><div class="cell-main">${esc(item.name)}</div><div class="cell-sub">${esc(item.category || t('common.uncategorized'))}</div></td>
+                <td>${esc(item.unit || 'pcs')}</td>
                 <td class="num">${fmtMoney(item.costPrice)}</td>
                 <td class="num">${fmtMoney(item.salePrice)}</td>
                 <td>${fmtDate(item.createdAt)}</td>
                 <td>
                     <div class="actions">
-                        <button type="button" class="btn-link" data-edit-item="${item.id}">编辑</button>
-                        <button type="button" class="btn-link danger" data-delete-item="${item.id}">删除</button>
+                        <button type="button" class="btn-link" data-edit-item="${item.id}">${esc(t('common.edit'))}</button>
+                        <button type="button" class="btn-link danger" data-delete-item="${item.id}">${esc(t('common.delete'))}</button>
                     </div>
                 </td>
             </tr>`).join('');
@@ -418,24 +498,24 @@
         setContent(`
             <div class="panel">
                 <div class="toolbar">
-                    <input class="input" id="itemKeyword" style="width:240px" placeholder="搜索名称 / SKU" value="${esc(state.itemKeyword)}">
-                    <button type="button" class="btn btn-ghost" id="itemSearchBtn">查询</button>
-                    <button type="button" class="btn btn-ghost" id="itemResetBtn">重置</button>
+                    <input class="input" id="itemKeyword" style="width:240px" placeholder="${esc(t('items.searchPlaceholder'))}" value="${esc(state.itemKeyword)}">
+                    <button type="button" class="btn btn-ghost" id="itemSearchBtn">${esc(t('common.search'))}</button>
+                    <button type="button" class="btn btn-ghost" id="itemResetBtn">${esc(t('common.reset'))}</button>
                     <div class="spacer"></div>
-                    <button type="button" class="btn btn-primary" id="addItemBtn">＋ 新增物料</button>
+                    <button type="button" class="btn btn-primary" id="addItemBtn">${esc(t('items.add'))}</button>
                 </div>
                 <div class="table-wrap">
                     <table class="table">
                         <thead>
                             <tr>
-                                <th>SKU</th><th>物料名称 / 分类</th><th>单位</th>
-                                <th class="num">成本价</th><th class="num">销售价</th><th>创建时间</th><th>操作</th>
+                                <th>${esc(t('items.sku'))}</th><th>${esc(t('items.nameCategory'))}</th><th>${esc(t('items.unit'))}</th>
+                                <th class="num">${esc(t('items.costPrice'))}</th><th class="num">${esc(t('items.salePrice'))}</th><th>${esc(t('common.createdAt'))}</th><th>${esc(t('common.actions'))}</th>
                             </tr>
                         </thead>
-                        <tbody>${rows || emptyRow(7, '还没有物料，点击右上角新增')}</tbody>
+                        <tbody>${rows || emptyRow(7, t('items.empty'))}</tbody>
                     </table>
                 </div>
-                ${paginationHtml(data, '物料')}
+                ${paginationHtml(data, t('items.pageLabel'))}
             </div>
         `);
 
@@ -475,7 +555,7 @@
             const records = Array.isArray(data) ? data : (data.records || []);
             state.itemsMap = new Map(records.map(item => [Number(item.id), item]));
         } catch (e) {
-            // 缓存失败不阻塞当前页面展示
+            // Cache failure should not block the current page
         }
     }
 
@@ -484,53 +564,53 @@
         const content = `
             <div class="form-grid">
                 <div class="form-field">
-                    <label>物料 SKU <span class="req">*</span></label>
-                    <input class="input" name="sku" maxlength="64" required value="${esc(item ? item.sku : '')}" placeholder="如 SKU-002">
+                    <label>${esc(t('items.sku'))} <span class="req">*</span></label>
+                    <input class="input" name="sku" maxlength="64" required value="${esc(item ? item.sku : '')}" placeholder="${esc(t('items.skuPlaceholder'))}">
                 </div>
                 <div class="form-field">
-                    <label>物料名称 <span class="req">*</span></label>
-                    <input class="input" name="name" maxlength="128" required value="${esc(item ? item.name : '')}" placeholder="如 测试物料A">
+                    <label>${esc(t('items.itemName'))} <span class="req">*</span></label>
+                    <input class="input" name="name" maxlength="128" required value="${esc(item ? item.name : '')}" placeholder="${esc(t('items.namePlaceholder'))}">
                 </div>
                 <div class="form-field">
-                    <label>分类</label>
-                    <input class="input" name="category" maxlength="64" value="${esc(item ? item.category || '' : '')}" placeholder="如 默认分类">
+                    <label>${esc(t('items.category'))}</label>
+                    <input class="input" name="category" maxlength="64" value="${esc(item ? item.category || '' : '')}" placeholder="${esc(t('items.categoryPlaceholder'))}">
                 </div>
                 <div class="form-field">
-                    <label>单位</label>
-                    <input class="input" name="unit" maxlength="16" value="${esc(item ? item.unit || '个' : '个')}" placeholder="个 / 箱 / kg">
+                    <label>${esc(t('items.unit'))}</label>
+                    <input class="input" name="unit" maxlength="16" value="${esc(item ? item.unit || 'pcs' : 'pcs')}" placeholder="${esc(t('items.unitPlaceholder'))}">
                 </div>
                 <div class="form-field">
-                    <label>成本价</label>
+                    <label>${esc(t('items.costPrice'))}</label>
                     <input class="input" name="costPrice" type="number" min="0" step="0.01" value="${item && item.costPrice != null ? esc(item.costPrice) : '0'}">
                 </div>
                 <div class="form-field">
-                    <label>销售价</label>
+                    <label>${esc(t('items.salePrice'))}</label>
                     <input class="input" name="salePrice" type="number" min="0" step="0.01" value="${item && item.salePrice != null ? esc(item.salePrice) : '0'}">
                 </div>
             </div>`;
 
         showModal({
-            title: isEdit ? '编辑物料' : '新增物料',
+            title: isEdit ? t('items.editTitle') : t('items.addTitle'),
             content,
-            confirmText: isEdit ? '保存修改' : '创建物料',
+            confirmText: isEdit ? t('items.save') : t('items.create'),
             onConfirm: async form => {
                 const payload = {
                     sku: form.elements.sku.value.trim(),
                     name: form.elements.name.value.trim(),
                     category: form.elements.category.value.trim() || null,
-                    unit: form.elements.unit.value.trim() || '个',
+                    unit: form.elements.unit.value.trim() || 'pcs',
                     costPrice: form.elements.costPrice.value === '' ? 0 : Number(form.elements.costPrice.value),
                     salePrice: form.elements.salePrice.value === '' ? 0 : Number(form.elements.salePrice.value)
                 };
-                if (!payload.sku) throw new Error('请填写物料 SKU');
-                if (!payload.name) throw new Error('请填写物料名称');
-                if (payload.costPrice < 0 || payload.salePrice < 0) throw new Error('价格不能为负数');
+                if (!payload.sku) throw new Error(t('items.errSku'));
+                if (!payload.name) throw new Error(t('items.errName'));
+                if (payload.costPrice < 0 || payload.salePrice < 0) throw new Error(t('items.errPriceNegative'));
                 if (isEdit) {
                     await api(`/api/items/${item.id}`, { method: 'PUT', body: payload });
-                    toast('物料已更新');
+                    toast(t('items.updated'));
                 } else {
                     await api('/api/items', { method: 'POST', body: payload });
-                    toast('物料已创建');
+                    toast(t('items.created'));
                 }
                 await renderItems();
             }
@@ -539,19 +619,19 @@
 
     function confirmDeleteItem(item) {
         showModal({
-            title: '删除物料',
-            content: `<p style="margin:0">确定删除物料 <strong>${esc(item.name)}</strong>（${esc(item.sku)}）吗？</p><p class="form-hint" style="margin:10px 0 0">已被库存、采购明细或销售明细引用的物料不可删除。</p>`,
-            confirmText: '确认删除',
+            title: t('items.deleteTitle'),
+            content: `<p style="margin:0">${esc(t('items.deleteConfirm', { name: item.name, sku: item.sku }))}</p><p class="form-hint" style="margin:10px 0 0">${esc(t('items.deleteHint'))}</p>`,
+            confirmText: t('common.delete'),
             danger: true,
             onConfirm: async () => {
                 await api(`/api/items/${item.id}`, { method: 'DELETE' });
-                toast('物料已删除');
+                toast(t('items.deleted'));
                 await renderItems();
             }
         });
     }
 
-    // ---------- 库存管理 ----------
+    // ---------- Inventory ----------
     async function renderInventory() {
         const [, data, lowStock] = await Promise.all([
             refreshItemsCacheQuietly(),
@@ -573,17 +653,17 @@
             return `
                 <tr class="${isLow ? 'row-warning' : ''}">
                     <td>
-                        <div class="cell-main">${esc(item ? item.name : '物料 #' + row.itemId)}</div>
-                        <div class="cell-sub">${esc(item ? item.sku : '')} · itemId=${row.itemId}</div>
+                        <div class="cell-main">${esc(item ? item.name : t('common.itemFallback', { id: row.itemId }))}</div>
+                        <div class="cell-sub">${esc(item ? item.sku : '')} - ${esc(t('common.itemId', { id: row.itemId }))}</div>
                     </td>
-                    <td>${esc(row.warehouse || '默认仓')}</td>
+                    <td>${esc(row.warehouse || DEFAULT_WAREHOUSE)}</td>
                     <td class="num"><strong>${fmtQty(row.quantity)}</strong></td>
                     <td class="num">${fmtQty(row.safetyStock)}</td>
-                    <td>${isLow ? '<span class="badge danger">低库存</span>' : '<span class="badge success">充足</span>'}</td>
+                    <td>${isLow ? `<span class="badge danger">${esc(t('common.lowStock'))}</span>` : `<span class="badge success">${esc(t('common.sufficient'))}</span>`}</td>
                     <td>${fmtDate(row.updatedAt)}</td>
                     <td>
                         <div class="actions">
-                            <button type="button" class="btn-link" data-adjust-item="${row.itemId}" data-warehouse="${esc(row.warehouse || '默认仓')}" data-current="${esc(row.quantity)}">调整库存</button>
+                            <button type="button" class="btn-link" data-adjust-item="${row.itemId}" data-warehouse="${esc(row.warehouse || DEFAULT_WAREHOUSE)}" data-current="${esc(row.quantity)}">${esc(t('inventory.adjust'))}</button>
                         </div>
                     </td>
                 </tr>`;
@@ -592,43 +672,43 @@
         setContent(`
             <div class="stats-grid">
                 <div class="stat-card">
-                    <div><p class="stat-label">当前页库存记录</p><p class="stat-value">${records.length}</p><p class="stat-hint">库存总数 ${Number(data.total || 0)} 条</p></div>
-                    <div class="stat-icon">◫</div>
+                    <div><p class="stat-label">${esc(t('inventory.recordsPage'))}</p><p class="stat-value">${records.length}</p><p class="stat-hint">${esc(t('inventory.totalRecordsHint', { total: Number(data.total || 0) }))}</p></div>
+                    <div class="stat-icon">I</div>
                 </div>
                 <div class="stat-card">
-                    <div><p class="stat-label">当前页库存总量</p><p class="stat-value">${fmtQty(totalQty)}</p><p class="stat-hint">按当前筛选结果汇总</p></div>
-                    <div class="stat-icon green">Σ</div>
+                    <div><p class="stat-label">${esc(t('inventory.stockQtyPage'))}</p><p class="stat-value">${fmtQty(totalQty)}</p><p class="stat-hint">${esc(t('inventory.sumHint'))}</p></div>
+                    <div class="stat-icon green">SUM</div>
                 </div>
                 <div class="stat-card">
-                    <div><p class="stat-label">低库存预警</p><p class="stat-value">${(lowStock || []).length}</p><p class="stat-hint">需及时补货或调整安全库存</p></div>
+                    <div><p class="stat-label">${esc(t('dash.lowStockAlerts'))}</p><p class="stat-value">${(lowStock || []).length}</p><p class="stat-hint">${esc(t('inventory.lowStockHint'))}</p></div>
                     <div class="stat-icon ${(lowStock || []).length ? 'red' : 'green'}">!</div>
                 </div>
                 <div class="stat-card">
-                    <div><p class="stat-label">默认仓库</p><p class="stat-value" style="font-size:20px">默认仓</p><p class="stat-hint">MVP 按 物料 + 仓库 定位</p></div>
-                    <div class="stat-icon orange">⌂</div>
+                    <div><p class="stat-label">${esc(t('inventory.defaultWarehouse'))}</p><p class="stat-value" style="font-size:20px">${DEFAULT_WAREHOUSE}</p><p class="stat-hint">${esc(t('inventory.defaultWarehouseHint'))}</p></div>
+                    <div class="stat-icon orange">W</div>
                 </div>
             </div>
 
             <div class="panel">
                 <div class="toolbar">
-                    <input class="input" id="inventoryKeyword" style="width:240px" placeholder="按物料名称 / SKU 搜索" value="${esc(state.inventoryKeyword)}">
-                    <button type="button" class="btn btn-ghost" id="inventorySearchBtn">查询</button>
-                    <button type="button" class="btn btn-ghost" id="inventoryResetBtn">重置</button>
+                    <input class="input" id="inventoryKeyword" style="width:240px" placeholder="${esc(t('inventory.searchPlaceholder'))}" value="${esc(state.inventoryKeyword)}">
+                    <button type="button" class="btn btn-ghost" id="inventorySearchBtn">${esc(t('common.search'))}</button>
+                    <button type="button" class="btn btn-ghost" id="inventoryResetBtn">${esc(t('common.reset'))}</button>
                     <div class="spacer"></div>
-                    <button type="button" class="btn btn-primary" id="newAdjustBtn">＋ 库存调整</button>
+                    <button type="button" class="btn btn-primary" id="newAdjustBtn">${esc(t('inventory.adjustBtn'))}</button>
                 </div>
                 <div class="table-wrap">
                     <table class="table">
                         <thead>
                             <tr>
-                                <th>物料</th><th>仓库</th><th class="num">当前库存</th>
-                                <th class="num">安全库存</th><th>状态</th><th>更新时间</th><th>操作</th>
+                                <th>${esc(t('common.item'))}</th><th>${esc(t('inventory.warehouse'))}</th><th class="num">${esc(t('common.quantity'))}</th>
+                                <th class="num">${esc(t('inventory.safetyStock'))}</th><th>${esc(t('common.status'))}</th><th>${esc(t('common.updatedAt'))}</th><th>${esc(t('common.actions'))}</th>
                             </tr>
                         </thead>
-                        <tbody>${rows || emptyRow(7, '暂无库存记录，请先采购收货或手动调整库存')}</tbody>
+                        <tbody>${rows || emptyRow(7, t('inventory.empty'))}</tbody>
                     </table>
                 </div>
-                ${paginationHtml(data, '库存')}
+                ${paginationHtml(data, t('inventory.pageLabel'))}
             </div>
         `);
 
@@ -660,55 +740,55 @@
     function openAdjustModal(prefill) {
         const allItems = Array.from(state.itemsMap.values());
         if (!allItems.length) {
-            toast('请先创建物料', 'info');
+            toast(t('inventory.errNeedItem'), 'info');
             return;
         }
         const selectedId = prefill && prefill.itemId ? prefill.itemId : allItems[0].id;
         const content = `
             <div class="form-grid">
                 <div class="form-field full">
-                    <label>物料 <span class="req">*</span></label>
+                    <label>${esc(t('common.item'))} <span class="req">*</span></label>
                     <select class="select" name="itemId" ${prefill && prefill.itemId ? 'disabled' : ''}>
                         ${itemOptions(selectedId, 'costPrice')}
                     </select>
                 </div>
                 <div class="form-field">
-                    <label>仓库</label>
-                    <input class="input" name="warehouse" value="${esc(prefill && prefill.warehouse ? prefill.warehouse : '默认仓')}">
+                    <label>${esc(t('inventory.warehouse'))}</label>
+                    <input class="input" name="warehouse" value="${esc(prefill && prefill.warehouse ? prefill.warehouse : DEFAULT_WAREHOUSE)}">
                 </div>
                 <div class="form-field">
-                    <label>目标库存 <span class="req">*</span></label>
+                    <label>${esc(t('inventory.targetQty'))} <span class="req">*</span></label>
                     <input class="input" name="targetQty" type="number" min="0" step="0.001" required value="${esc(prefill && prefill.current != null ? prefill.current : 0)}">
-                    <span class="form-hint">调整后库存 = 目标库存，系统自动写入 adjust 流水</span>
+                    <span class="form-hint">${esc(t('inventory.targetQtyHint'))}</span>
                 </div>
                 <div class="form-field full">
-                    <label>调整原因</label>
-                    <input class="input" name="reason" maxlength="100" placeholder="如 盘盈 / 盘亏 / 报损（可选）">
+                    <label>${esc(t('inventory.reason'))}</label>
+                    <input class="input" name="reason" maxlength="100" placeholder="${esc(t('inventory.reasonPlaceholder'))}">
                 </div>
             </div>`;
 
         showModal({
-            title: '库存调整',
+            title: t('inventory.adjustTitle'),
             content,
-            confirmText: '确认调整',
+            confirmText: t('inventory.confirmAdjust'),
             onConfirm: async form => {
                 const itemId = prefill && prefill.itemId ? prefill.itemId : form.elements.itemId.value;
                 const targetQty = form.elements.targetQty.value;
-                if (targetQty === '' || Number(targetQty) < 0) throw new Error('目标库存必须为非负数');
+                if (targetQty === '' || Number(targetQty) < 0) throw new Error(t('inventory.errTargetNegative'));
                 const params = {
                     itemId,
-                    warehouse: form.elements.warehouse.value.trim() || '默认仓',
+                    warehouse: form.elements.warehouse.value.trim() || DEFAULT_WAREHOUSE,
                     targetQty,
                     reason: form.elements.reason.value.trim()
                 };
                 await api('/api/inventory/adjust' + query(params), { method: 'POST' });
-                toast('库存调整成功');
+                toast(t('inventory.adjusted'));
                 await renderInventory();
             }
         });
     }
 
-    // ---------- 采购 / 销售 ----------
+    // ---------- Purchases / Sales ----------
     function orderConfig(kind) {
         if (kind === 'purchases') {
             return {
@@ -717,15 +797,25 @@
                 endpoint: '/api/purchases',
                 noField: 'poNo',
                 partnerField: 'supplier',
-                partnerLabel: '供应商',
-                noLabel: '采购单号',
-                noPlaceholder: '留空自动生成',
-                actionLabel: '收货入库',
+                partnerLabel: t('orders.supplier'),
+                noLabel: t('orders.poLabel'),
+                noPlaceholder: t('orders.noPlaceholder'),
+                actionLabel: t('orders.receive'),
                 actionApi: id => `/api/purchases/${id}/receive`,
-                actionConfirm: row => `确认对采购单 ${row.poNo} 执行收货入库？收货后对应物料库存将增加。`,
+                actionConfirm: row => t('orders.receiveConfirm', { no: row.poNo }),
                 priceField: 'costPrice',
-                priceLabel: '采购单价',
-                statusOptions: [['draft', '草稿'], ['confirmed', '已确认'], ['received', '已入库'], ['cancelled', '已取消']]
+                priceLabel: t('orders.priceLabelPurchase'),
+                statusOptions: [
+                    ['draft', t('status.draft')],
+                    ['confirmed', t('status.confirmed')],
+                    ['received', t('status.received')],
+                    ['cancelled', t('status.cancelled')]
+                ],
+                newButton: t('orders.newPurchase'),
+                detailTitle: t('orders.detailTitlePurchase'),
+                emptyText: t('orders.emptyPurchases'),
+                newTitle: t('orders.newPurchaseTitle'),
+                createdToast: t('orders.purchaseCreated')
             };
         }
         return {
@@ -734,15 +824,25 @@
             endpoint: '/api/sales',
             noField: 'soNo',
             partnerField: 'customer',
-            partnerLabel: '客户',
-            noLabel: '销售单号',
-            noPlaceholder: '留空自动生成',
-            actionLabel: '销售出库',
+            partnerLabel: t('orders.customer'),
+            noLabel: t('orders.soLabel'),
+            noPlaceholder: t('orders.noPlaceholder'),
+            actionLabel: t('orders.ship'),
             actionApi: id => `/api/sales/${id}/ship`,
-            actionConfirm: row => `确认对销售单 ${row.soNo} 执行出库？出库前会校验库存，库存不足将失败。`,
+            actionConfirm: row => t('orders.shipConfirm', { no: row.soNo }),
             priceField: 'salePrice',
-            priceLabel: '销售单价',
-            statusOptions: [['draft', '草稿'], ['confirmed', '已确认'], ['shipped', '已出库'], ['cancelled', '已取消']]
+            priceLabel: t('orders.priceLabelSales'),
+            statusOptions: [
+                ['draft', t('status.draft')],
+                ['confirmed', t('status.confirmed')],
+                ['shipped', t('status.shipped')],
+                ['cancelled', t('status.cancelled')]
+            ],
+            newButton: t('orders.newSales'),
+            detailTitle: t('orders.detailTitleSales'),
+            emptyText: t('orders.emptySales'),
+            newTitle: t('orders.newSalesTitle'),
+            createdToast: t('orders.salesCreated')
         };
     }
 
@@ -754,8 +854,6 @@
             status: filters.status,
             keyword: filters.keyword
         }));
-        window.__erpOrderCache = window.__erpOrderCache || {};
-        window.__erpOrderCache[kind] = orders || [];
 
         const rows = (orders || []).map(row => {
             const canAct = ['draft', 'confirmed'].includes(row.status);
@@ -768,7 +866,7 @@
                     <td>${fmtDate(row.createdAt)}</td>
                     <td>
                         <div class="actions">
-                            <button type="button" class="btn-link" data-detail-order="${row.id}">详情</button>
+                            <button type="button" class="btn-link" data-detail-order="${row.id}">${esc(t('common.details'))}</button>
                             ${canAct ? `<button type="button" class="btn-link success" data-action-order="${row.id}">${esc(config.actionLabel)}</button>` : ''}
                         </div>
                     </td>
@@ -779,14 +877,14 @@
             <div class="panel">
                 <div class="toolbar">
                     <select class="select" id="orderStatusFilter" style="width:140px">
-                        <option value="">全部状态</option>
-                        ${config.statusOptions.map(([value, label]) => `<option value="${value}" ${filters.status === value ? 'selected' : ''}>${label}</option>`).join('')}
+                        <option value="">${esc(t('orders.allStatuses'))}</option>
+                        ${config.statusOptions.map(([value, label]) => `<option value="${value}" ${filters.status === value ? 'selected' : ''}>${esc(label)}</option>`).join('')}
                     </select>
-                    <input class="input" id="orderKeyword" style="width:230px" placeholder="搜索单号 / ${esc(config.partnerLabel)}" value="${esc(filters.keyword)}">
-                    <button type="button" class="btn btn-ghost" id="orderSearchBtn">查询</button>
-                    <button type="button" class="btn btn-ghost" id="orderResetBtn">重置</button>
+                    <input class="input" id="orderKeyword" style="width:230px" placeholder="${esc(t('orders.searchPlaceholder', { partner: config.partnerLabel }))}" value="${esc(filters.keyword)}">
+                    <button type="button" class="btn btn-ghost" id="orderSearchBtn">${esc(t('common.search'))}</button>
+                    <button type="button" class="btn btn-ghost" id="orderResetBtn">${esc(t('common.reset'))}</button>
                     <div class="spacer"></div>
-                    <button type="button" class="btn btn-primary" id="createOrderBtn">＋ 新建${kind === 'purchases' ? '采购单' : '销售单'}</button>
+                    <button type="button" class="btn btn-primary" id="createOrderBtn">${esc(config.newButton)}</button>
                 </div>
                 <div class="table-wrap">
                     <table class="table">
@@ -794,13 +892,13 @@
                             <tr>
                                 <th>${esc(config.noLabel)}</th>
                                 <th>${esc(config.partnerLabel)}</th>
-                                <th>状态</th>
-                                <th class="num">总金额</th>
-                                <th>创建时间</th>
-                                <th>操作</th>
+                                <th>${esc(t('common.status'))}</th>
+                                <th class="num">${esc(t('orders.totalAmount'))}</th>
+                                <th>${esc(t('common.createdAt'))}</th>
+                                <th>${esc(t('common.actions'))}</th>
                             </tr>
                         </thead>
-                        <tbody>${rows || emptyRow(6, `暂无${kind === 'purchases' ? '采购' : '销售'}单据`)}</tbody>
+                        <tbody>${rows || emptyRow(6, config.emptyText)}</tbody>
                     </table>
                 </div>
             </div>
@@ -846,27 +944,27 @@
                     <td class="num">${fmtMoney(Number(line.quantity || 0) * Number(line.price || 0))}</td>
                 </tr>`).join('');
             showModal({
-                title: `${config.kind === 'purchases' ? '采购单' : '销售单'}详情`,
+                title: config.detailTitle,
                 wide: true,
-                confirmText: '关闭',
+                confirmText: t('common.close'),
                 onConfirm: async () => true,
                 content: `
                     <div class="detail-grid">
-                        <div class="detail-item"><div class="label">单号</div><div class="value">${esc(order[config.noField])}</div></div>
+                        <div class="detail-item"><div class="label">${esc(t('orders.orderNo'))}</div><div class="value">${esc(order[config.noField])}</div></div>
                         <div class="detail-item"><div class="label">${esc(config.partnerLabel)}</div><div class="value">${esc(order[config.partnerField])}</div></div>
-                        <div class="detail-item"><div class="label">状态</div><div class="value">${statusBadge(config.statusKind, order.status)}</div></div>
-                        <div class="detail-item"><div class="label">总金额</div><div class="value">${fmtMoney(order.totalAmount)}</div></div>
-                        <div class="detail-item"><div class="label">创建时间</div><div class="value">${fmtDate(order.createdAt)}</div></div>
+                        <div class="detail-item"><div class="label">${esc(t('common.status'))}</div><div class="value">${statusBadge(config.statusKind, order.status)}</div></div>
+                        <div class="detail-item"><div class="label">${esc(t('orders.totalAmount'))}</div><div class="value">${fmtMoney(order.totalAmount)}</div></div>
+                        <div class="detail-item"><div class="label">${esc(t('common.createdAt'))}</div><div class="value">${fmtDate(order.createdAt)}</div></div>
                     </div>
                     <div class="table-wrap" style="border:1px solid var(--border);border-radius:10px;overflow:hidden">
                         <table class="table" style="min-width:520px">
-                            <thead><tr><th>物料</th><th class="num">数量</th><th class="num">${esc(config.priceLabel)}</th><th class="num">小计</th></tr></thead>
-                            <tbody>${lineRows || emptyRow(4, '无明细')}</tbody>
+                            <thead><tr><th>${esc(t('common.item'))}</th><th class="num">${esc(t('common.qty'))}</th><th class="num">${esc(config.priceLabel)}</th><th class="num">${esc(t('orders.subtotal'))}</th></tr></thead>
+                            <tbody>${lineRows || emptyRow(4, t('orders.noLines'))}</tbody>
                         </table>
                     </div>`
             });
         } catch (err) {
-            toast(err.message || '加载详情失败', 'error');
+            toast(err.message || t('orders.failedDetails'), 'error');
         }
     }
 
@@ -877,20 +975,20 @@
             confirmText: config.actionLabel,
             onConfirm: async () => {
                 await api(config.actionApi(order.id), { method: 'POST' });
-                toast(`${config.actionLabel}成功`);
+                toast(t('orders.actionSucceeded', { action: config.actionLabel }));
                 await renderPage();
             }
         });
     }
 
-    function lineRowHtml(config, index) {
+    function lineRowHtml(config) {
         return `
             <div class="line-row" data-line>
                 <select class="select" data-field="itemId" required>${itemOptions(null, config.priceField)}</select>
-                <input class="input" type="number" data-field="quantity" min="0.001" step="0.001" placeholder="数量" value="1" required>
+                <input class="input" type="number" data-field="quantity" min="0.001" step="0.001" placeholder="${esc(t('common.qty'))}" value="1" required>
                 <input class="input" type="number" data-field="price" min="0" step="0.01" placeholder="${esc(config.priceLabel)}" value="0" required>
-                <div class="line-total">¥0.00</div>
-                <button type="button" class="btn btn-danger btn-sm" data-remove-line>删除</button>
+                <div class="line-total">$0.00</div>
+                <button type="button" class="btn btn-danger btn-sm" data-remove-line>${esc(t('common.remove'))}</button>
             </div>`;
     }
 
@@ -931,7 +1029,7 @@
         modal.addEventListener('click', e => {
             if (e.target.matches('[data-remove-line]')) {
                 if (modal.querySelectorAll('[data-line]').length <= 1) {
-                    toast('至少保留一行明细', 'info');
+                    toast(t('orders.errAtLeastOneLine'), 'info');
                     return;
                 }
                 e.target.closest('[data-line]').remove();
@@ -944,7 +1042,7 @@
     function openOrderModal(config) {
         const allItems = Array.from(state.itemsMap.values());
         if (!allItems.length) {
-            toast('请先创建物料，再创建单据', 'info');
+            toast(t('inventory.errNeedItem'), 'info');
             return;
         }
         const content = `
@@ -955,39 +1053,39 @@
                 </div>
                 <div class="form-field">
                     <label>${esc(config.partnerLabel)} <span class="req">*</span></label>
-                    <input class="input" name="${config.partnerField}" maxlength="128" required placeholder="请输入${esc(config.partnerLabel)}名称">
+                    <input class="input" name="${config.partnerField}" maxlength="128" required placeholder="${esc(t('orders.errPartner', { partner: config.partnerLabel }))}">
                 </div>
                 <div class="form-field full">
-                    <label>单据明细 <span class="req">*</span></label>
+                    <label>${esc(t('orders.orderLines'))} <span class="req">*</span></label>
                     <div class="line-head">
-                        <span>物料</span><span>数量</span><span>${esc(config.priceLabel)}</span><span style="text-align:right">小计</span><span></span>
+                        <span>${esc(t('common.item'))}</span><span>${esc(t('common.qty'))}</span><span>${esc(config.priceLabel)}</span><span style="text-align:right">${esc(t('orders.subtotal'))}</span><span></span>
                     </div>
                     <div class="line-editor" id="lineList">${lineRowHtml(config)}</div>
-                    <button type="button" class="btn btn-ghost btn-sm" id="addLineBtn" style="margin-top:10px;align-self:flex-start">＋ 添加明细行</button>
-                    <div class="line-total-bar"><span>单据总金额</span><span id="lineTotalText">¥0.00</span></div>
+                    <button type="button" class="btn btn-ghost btn-sm" id="addLineBtn" style="margin-top:10px;align-self:flex-start">${esc(t('orders.addLine'))}</button>
+                    <div class="line-total-bar"><span>${esc(t('orders.orderTotal'))}</span><span id="lineTotalText">$0.00</span></div>
                 </div>
             </div>`;
 
         showModal({
-            title: config.kind === 'purchases' ? '新建采购单' : '新建销售单',
+            title: config.newTitle,
             wide: true,
             content,
-            confirmText: '创建单据',
+            confirmText: t('orders.createOrder'),
             onMount: modal => bindLineEditor(modal, config),
             onConfirm: async form => {
                 const partner = form.elements[config.partnerField].value.trim();
-                if (!partner) throw new Error(`请填写${config.partnerLabel}`);
+                if (!partner) throw new Error(t('orders.errPartner', { partner: config.partnerLabel }));
                 const rows = Array.from(form.querySelectorAll('[data-line]'));
                 const items = rows.map(row => ({
                     itemId: Number(row.querySelector('[data-field="itemId"]').value),
                     quantity: Number(row.querySelector('[data-field="quantity"]').value),
                     price: Number(row.querySelector('[data-field="price"]').value)
                 }));
-                if (!items.length) throw new Error('请至少添加一行明细');
+                if (!items.length) throw new Error(t('orders.errAtLeastOneLine'));
                 for (const line of items) {
-                    if (!line.itemId) throw new Error('请选择明细物料');
-                    if (!(line.quantity > 0)) throw new Error('明细数量必须大于 0');
-                    if (!(line.price >= 0)) throw new Error('单价不能为负数');
+                    if (!line.itemId) throw new Error(t('orders.errSelectItem'));
+                    if (!(line.quantity > 0)) throw new Error(t('orders.errQtyPositive'));
+                    if (!(line.price >= 0)) throw new Error(t('orders.errPriceNegative'));
                 }
                 const payload = {
                     [config.noField]: form.elements[config.noField].value.trim() || null,
@@ -995,13 +1093,13 @@
                     items
                 };
                 await api(config.endpoint, { method: 'POST', body: payload });
-                toast(config.kind === 'purchases' ? '采购单已创建' : '销售单已创建');
+                toast(config.createdToast);
                 await renderPage();
             }
         });
     }
 
-    // ---------- 分页 / 导航 / 刷新 ----------
+    // ---------- Pagination / navigation / refresh ----------
     function bindPager() {
         pageContent.querySelectorAll('[data-pager]').forEach(btn => {
             btn.addEventListener('click', () => {
@@ -1016,11 +1114,30 @@
     document.querySelectorAll('.nav-item').forEach(btn => {
         btn.addEventListener('click', () => navigate(btn.dataset.page));
     });
+
+    const langBtn = document.getElementById('langBtn');
+    if (langBtn) {
+        langBtn.addEventListener('click', async () => {
+            state.lang = state.lang === 'zh' ? 'en' : 'zh';
+            try {
+                localStorage.setItem(LANG_STORAGE_KEY, state.lang);
+            } catch (e) {
+                // Ignore storage failures
+            }
+            modalRoot.classList.add('hidden');
+            modalRoot.innerHTML = '';
+            applyStaticText();
+            setHeader(state.page);
+            await renderPage();
+        });
+    }
+
     document.getElementById('refreshBtn').addEventListener('click', async () => {
         await renderPage();
-        toast('数据已刷新', 'info');
+        toast(t('orders.refreshDone'), 'info');
     });
 
-    // 启动
+    // Start
+    applyStaticText();
     navigate('dashboard');
 })();

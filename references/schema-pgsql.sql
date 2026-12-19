@@ -1,25 +1,27 @@
+SET client_encoding = 'UTF8';
+
 -- ============================================================
--- 简易 ERP 系统建表脚本（PostgreSQL 15+）
+-- Simple ERP schema (PostgreSQL 15+)
 --
--- 执行方式：
---   1) 先创建数据库：createdb -U postgres erp_mvp
---   2) 再执行本脚本：psql -U postgres -d erp_mvp -f schema-pgsql.sql
+-- Run:
+--   1) createdb -U postgres erp_mvp
+--   2) psql -U postgres -d erp_mvp -f schema-pgsql.sql
 --
--- 与 MySQL 版本的差异：
---   - 自增主键用 BIGSERIAL（MySQL 为 AUTO_INCREMENT）
---   - DATETIME 用 TIMESTAMP
---   - 索引用独立 CREATE INDEX（MySQL 可写在 CREATE TABLE 内）
---   - 表/字段注释用 COMMENT ON（MySQL 用内联 COMMENT）
---   - updated_at 由触发器维护（MySQL 用 ON UPDATE CURRENT_TIMESTAMP）
+-- Notes:
+--   - This file is ASCII-only so it can be executed safely on Windows
+--     terminals with non-UTF8 code pages (GBK / CP936 / WIN1252).
+--   - Default values / seed data are plain English strings.
+--   - Primary keys use BIGSERIAL, timestamps use TIMESTAMP.
+--   - inventory.updated_at is maintained by a BEFORE UPDATE trigger.
 -- ============================================================
 
--- 1. 物料表
+-- 1. items
 CREATE TABLE IF NOT EXISTS items (
   id          BIGSERIAL    PRIMARY KEY,
   sku         VARCHAR(64)  NOT NULL UNIQUE,
   name        VARCHAR(128) NOT NULL,
   category    VARCHAR(64)  DEFAULT NULL,
-  unit        VARCHAR(16)  NOT NULL DEFAULT '个',
+  unit        VARCHAR(16)  NOT NULL DEFAULT 'pcs',
   cost_price  DECIMAL(12,2) NOT NULL DEFAULT 0,
   sale_price  DECIMAL(12,2) NOT NULL DEFAULT 0,
   created_at  TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -27,19 +29,19 @@ CREATE TABLE IF NOT EXISTS items (
 
 CREATE INDEX IF NOT EXISTS idx_items_category ON items (category);
 
-COMMENT ON TABLE  items            IS '物料主数据';
-COMMENT ON COLUMN items.sku        IS '物料编码';
-COMMENT ON COLUMN items.name       IS '物料名称';
-COMMENT ON COLUMN items.category   IS '分类';
-COMMENT ON COLUMN items.unit       IS '单位';
-COMMENT ON COLUMN items.cost_price IS '成本价';
-COMMENT ON COLUMN items.sale_price IS '销售价';
+COMMENT ON TABLE  items            IS 'item master data';
+COMMENT ON COLUMN items.sku        IS 'stock keeping unit (unique)';
+COMMENT ON COLUMN items.name       IS 'item name';
+COMMENT ON COLUMN items.category   IS 'category';
+COMMENT ON COLUMN items.unit       IS 'unit';
+COMMENT ON COLUMN items.cost_price IS 'cost price';
+COMMENT ON COLUMN items.sale_price IS 'sale price';
 
--- 2. 库存表（按 物料 + 仓库 唯一）
+-- 2. inventory (unique by item + warehouse)
 CREATE TABLE IF NOT EXISTS inventory (
   id           BIGSERIAL    PRIMARY KEY,
   item_id      BIGINT       NOT NULL,
-  warehouse    VARCHAR(64)  NOT NULL DEFAULT '默认仓',
+  warehouse    VARCHAR(64)  NOT NULL DEFAULT 'DEFAULT',
   quantity     DECIMAL(14,3) NOT NULL DEFAULT 0,
   safety_stock DECIMAL(14,3) NOT NULL DEFAULT 0,
   updated_at   TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -47,13 +49,13 @@ CREATE TABLE IF NOT EXISTS inventory (
   CONSTRAINT fk_inventory_item FOREIGN KEY (item_id) REFERENCES items(id)
 );
 
-COMMENT ON TABLE  inventory              IS '库存';
-COMMENT ON COLUMN inventory.item_id      IS '物料ID';
-COMMENT ON COLUMN inventory.warehouse    IS '仓库';
-COMMENT ON COLUMN inventory.quantity     IS '当前库存';
-COMMENT ON COLUMN inventory.safety_stock IS '安全库存';
+COMMENT ON TABLE  inventory              IS 'inventory';
+COMMENT ON COLUMN inventory.item_id      IS 'item id';
+COMMENT ON COLUMN inventory.warehouse    IS 'warehouse name';
+COMMENT ON COLUMN inventory.quantity     IS 'current quantity';
+COMMENT ON COLUMN inventory.safety_stock IS 'safety stock';
 
--- PostgreSQL 没有 ON UPDATE CURRENT_TIMESTAMP，用触发器维护 updated_at
+-- PostgreSQL has no ON UPDATE CURRENT_TIMESTAMP, maintain updated_at by trigger
 CREATE OR REPLACE FUNCTION trg_set_updated_at()
 RETURNS TRIGGER AS $$
 BEGIN
@@ -67,7 +69,7 @@ CREATE TRIGGER trg_inventory_updated_at
 BEFORE UPDATE ON inventory
 FOR EACH ROW EXECUTE FUNCTION trg_set_updated_at();
 
--- 3. 采购单主表
+-- 3. purchase orders
 CREATE TABLE IF NOT EXISTS purchase_orders (
   id           BIGSERIAL    PRIMARY KEY,
   po_no        VARCHAR(64)  NOT NULL UNIQUE,
@@ -79,13 +81,13 @@ CREATE TABLE IF NOT EXISTS purchase_orders (
 
 CREATE INDEX IF NOT EXISTS idx_po_status ON purchase_orders (status);
 
-COMMENT ON TABLE  purchase_orders              IS '采购单';
-COMMENT ON COLUMN purchase_orders.po_no        IS '采购单号';
-COMMENT ON COLUMN purchase_orders.supplier     IS '供应商';
+COMMENT ON TABLE  purchase_orders              IS 'purchase order';
+COMMENT ON COLUMN purchase_orders.po_no        IS 'purchase order no';
+COMMENT ON COLUMN purchase_orders.supplier     IS 'supplier';
 COMMENT ON COLUMN purchase_orders.status       IS 'draft/confirmed/received/cancelled';
-COMMENT ON COLUMN purchase_orders.total_amount IS '总金额';
+COMMENT ON COLUMN purchase_orders.total_amount IS 'total amount';
 
--- 4. 采购明细
+-- 4. purchase order lines
 CREATE TABLE IF NOT EXISTS purchase_items (
   id       BIGSERIAL    PRIMARY KEY,
   po_id    BIGINT       NOT NULL,
@@ -98,13 +100,13 @@ CREATE TABLE IF NOT EXISTS purchase_items (
 
 CREATE INDEX IF NOT EXISTS idx_pi_po ON purchase_items (po_id);
 
-COMMENT ON TABLE  purchase_items          IS '采购明细';
-COMMENT ON COLUMN purchase_items.po_id    IS '采购单ID';
-COMMENT ON COLUMN purchase_items.item_id  IS '物料ID';
-COMMENT ON COLUMN purchase_items.quantity IS '采购数量';
-COMMENT ON COLUMN purchase_items.price    IS '采购单价';
+COMMENT ON TABLE  purchase_items          IS 'purchase order lines';
+COMMENT ON COLUMN purchase_items.po_id    IS 'purchase order id';
+COMMENT ON COLUMN purchase_items.item_id  IS 'item id';
+COMMENT ON COLUMN purchase_items.quantity IS 'purchase quantity';
+COMMENT ON COLUMN purchase_items.price    IS 'purchase unit price';
 
--- 5. 销售单主表
+-- 5. sales orders
 CREATE TABLE IF NOT EXISTS sales_orders (
   id           BIGSERIAL    PRIMARY KEY,
   so_no        VARCHAR(64)  NOT NULL UNIQUE,
@@ -116,13 +118,13 @@ CREATE TABLE IF NOT EXISTS sales_orders (
 
 CREATE INDEX IF NOT EXISTS idx_so_status ON sales_orders (status);
 
-COMMENT ON TABLE  sales_orders              IS '销售单';
-COMMENT ON COLUMN sales_orders.so_no        IS '销售单号';
-COMMENT ON COLUMN sales_orders.customer     IS '客户';
+COMMENT ON TABLE  sales_orders              IS 'sales order';
+COMMENT ON COLUMN sales_orders.so_no        IS 'sales order no';
+COMMENT ON COLUMN sales_orders.customer     IS 'customer';
 COMMENT ON COLUMN sales_orders.status       IS 'draft/confirmed/shipped/cancelled';
-COMMENT ON COLUMN sales_orders.total_amount IS '总金额';
+COMMENT ON COLUMN sales_orders.total_amount IS 'total amount';
 
--- 6. 销售明细
+-- 6. sales order lines
 CREATE TABLE IF NOT EXISTS sales_items (
   id       BIGSERIAL    PRIMARY KEY,
   so_id    BIGINT       NOT NULL,
@@ -135,13 +137,13 @@ CREATE TABLE IF NOT EXISTS sales_items (
 
 CREATE INDEX IF NOT EXISTS idx_si_so ON sales_items (so_id);
 
-COMMENT ON TABLE  sales_items          IS '销售明细';
-COMMENT ON COLUMN sales_items.so_id    IS '销售单ID';
-COMMENT ON COLUMN sales_items.item_id  IS '物料ID';
-COMMENT ON COLUMN sales_items.quantity IS '销售数量';
-COMMENT ON COLUMN sales_items.price    IS '销售单价';
+COMMENT ON TABLE  sales_items          IS 'sales order lines';
+COMMENT ON COLUMN sales_items.so_id    IS 'sales order id';
+COMMENT ON COLUMN sales_items.item_id  IS 'item id';
+COMMENT ON COLUMN sales_items.quantity IS 'sales quantity';
+COMMENT ON COLUMN sales_items.price    IS 'sales unit price';
 
--- 7. 库存流水（审计，所有库存变动必须写入）
+-- 7. stock moves (audit log, every inventory change must write one row)
 CREATE TABLE IF NOT EXISTS stock_moves (
   id         BIGSERIAL    PRIMARY KEY,
   item_id    BIGINT       NOT NULL,
@@ -156,16 +158,23 @@ CREATE TABLE IF NOT EXISTS stock_moves (
 CREATE INDEX IF NOT EXISTS idx_sm_item ON stock_moves (item_id);
 CREATE INDEX IF NOT EXISTS idx_sm_ref  ON stock_moves (ref_type, ref_id);
 
-COMMENT ON TABLE  stock_moves           IS '库存流水';
-COMMENT ON COLUMN stock_moves.item_id   IS '物料ID';
+COMMENT ON TABLE  stock_moves           IS 'stock movement log';
+COMMENT ON COLUMN stock_moves.item_id   IS 'item id';
 COMMENT ON COLUMN stock_moves.move_type IS 'in/out/adjust';
-COMMENT ON COLUMN stock_moves.quantity  IS '变动数量（in/out 为正，adjust 可正可负）';
+COMMENT ON COLUMN stock_moves.quantity  IS 'signed quantity (in/out positive, adjust may be positive or negative)';
 COMMENT ON COLUMN stock_moves.ref_type  IS 'purchase/sales/manual';
-COMMENT ON COLUMN stock_moves.ref_id    IS '关联单据ID';
+COMMENT ON COLUMN stock_moves.ref_id    IS 'related order id';
 
 -- ============================================================
--- 种子数据（可选，便于验证）
+-- Seed data (optional, for quick verification)
 -- ============================================================
 INSERT INTO items (sku, name, category, unit, cost_price, sale_price)
-VALUES ('SKU-001', '测试物料A', '默认分类', '个', 10.00, 15.00)
+VALUES (
+  'SKU-001',
+  'Test Item A',
+  'Default Category',
+  'pcs',
+  10.00,
+  15.00
+)
 ON CONFLICT (sku) DO UPDATE SET name = EXCLUDED.name;

@@ -1,41 +1,48 @@
-# erp-java-builder —— 简易 Java ERP 系统 Skill
+# erp-java-builder - Simple Java ERP System Skill
 
-一个 Claude Code Skill，用于快速搭建 Spring Boot 3 + MyBatis-Plus 的简易 ERP 后端。
-数据库不再固定为 MySQL：支持 **MySQL 8.0** 和 **PostgreSQL 15+（pgsql，可选）**，由用户显式选择（不设默认）。
-覆盖**物料主数据、采购收货、库存管理、销售出库**四个核心模块，形成完整进销存闭环。
-内置原生 HTML/CSS/JS 可视化前端（无需 Node 构建），启动后端后访问 `http://localhost:8080/` 即可使用。
+[English](README.md) | [简体中文](README.zh-CN.md)
+
+A Claude Code Skill for quickly scaffolding a Spring Boot 3 + MyBatis-Plus ERP backend.
+The database is not fixed to MySQL: both **MySQL 8.0** and **PostgreSQL 15+ (pgsql, optional)** are supported, selected explicitly by the user (no default).
+Covers four core modules - **item master data, purchase receiving, inventory management, and sales shipping** - forming a complete stock-in/stock-out loop.
+Includes a native HTML/CSS/JS visual frontend (no Node build required); start the backend and open `http://localhost:8080/`. The topbar language button switches the entire UI between English and Chinese and remembers the choice in `localStorage`.
+
+All generated code, comments, messages, UI text, seed data, and reference docs are in English/ASCII for maximum compatibility on Windows terminals with non-UTF8 code pages. A Chinese translation of this README is available at `README.zh-CN.md`.
 
 ---
 
-## 目录结构
+## Directory Structure
 
 ```text
-.claude/skills/erp-java-builder/
-├── README.md                       # 本文件（给人看，Agent 不读取）
-├── SKILL.md                        # Agent 入口（核心指令）
-├── references/                     # 参考资源（Agent 按需读取）
-│   ├── schema-mysql.sql            # MySQL 8.0 建表脚本
-│   ├── schema-pgsql.sql            # PostgreSQL 15+ 建表脚本
-│   ├── Entities.md                 # 实体字段契约 + stock_moves 符号规则
-│   ├── pom-template.xml            # Maven 依赖模板（mysql / pgsql 驱动 Profile）
-│   ├── services/                   # 业务逻辑参考实现
-│   │   ├── ItemService.java        # 物料 CRUD（SKU 唯一、删除引用检查）
-│   │   ├── PurchaseService.java    # 采购收货加库存
-│   │   ├── InventoryService.java   # 库存调整 + 低库存预警
-│   │   └── SalesService.java       # 销售出库减库存（含库存校验）
-│   ├── dto/                        # 请求体参考
-│   │   ├── PurchaseOrderRequest.java
-│   │   └── SalesOrderRequest.java
-│   ├── controllers/                # 接口层参考实现
-│   │   ├── ItemController.java
-│   │   ├── PurchaseController.java
-│   │   ├── InventoryController.java
-│   │   ├── SalesController.java
-│   │   └── GlobalExceptionHandler.java  # 全局异常处理（400/409/500）
-│   └── frontend/                   # 可视化前端（复制到 src/main/resources/static/）
-│       ├── index.html              # 页面入口（侧边栏 + 5 个视图）
-│       ├── styles.css              # 界面样式
-│       └── app.js                  # 交互逻辑（fetch /api/**）
-└── scripts/                        # 可执行脚本（Agent 通过 bash 调用）
-    ├── init-project.sh             # 初始化 Maven 项目骨架（--db mysql|pgsql）
-    └── run-dev.sh                  # 启动 Spring Boot 开发服务
+erp-java-builder/
+|-- README.md                       # This file (for humans, not read by the Agent)
+|-- README.zh-CN.md                 # Chinese translation of this file
+|-- SKILL.md                        # Agent entry point (core instructions)
+|-- references/                     # Reference resources (read on demand)
+|   |-- schema-mysql.sql            # MySQL 8.0 schema script
+|   |-- schema-pgsql.sql            # PostgreSQL 15+ schema script (ASCII-only)
+|   |-- Entities.md                 # Entity field contract + stock_moves sign rules
+|   |-- pom-template.xml            # Maven dependency template (mysql / pgsql driver profiles)
+|   |-- services/                   # Reference business logic
+|   |   |-- ItemService.java        # Item CRUD (unique SKU, delete reference checks)
+|   |   |-- PurchaseService.java    # Purchase receiving adds stock
+|   |   |-- InventoryService.java   # Inventory adjustment + low-stock alerts
+|   |   `-- SalesService.java       # Sales shipping deducts stock (with stock validation)
+|   |-- dto/                        # Request body references
+|   |   |-- PurchaseOrderRequest.java
+|   |   `-- SalesOrderRequest.java
+|   |-- controllers/                # API layer references
+|   |   |-- ItemController.java
+|   |   |-- PurchaseController.java
+|   |   |-- InventoryController.java
+|   |   |-- SalesController.java
+|   |   `-- GlobalExceptionHandler.java  # Global error handling (400/409/500)
+|   `-- frontend/                   # Visual frontend (copied to src/main/resources/static/)
+|       |-- index.html              # Page entry (sidebar + 5 views)
+|       |-- styles.css              # UI styles
+|       |-- i18n.js                 # English / Chinese dictionaries (Unicode-escaped)
+|       `-- app.js                  # Interaction logic (fetch /api/**, language toggle)
+`-- scripts/                        # Executable scripts (invoked by the Agent via bash)
+    |-- init-project.sh             # Initialize Maven project skeleton (--db mysql|pgsql)
+    `-- run-dev.sh                  # Start the Spring Boot dev server
+```

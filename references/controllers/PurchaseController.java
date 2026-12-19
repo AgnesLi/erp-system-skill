@@ -16,27 +16,27 @@ public class PurchaseController {
 
     private final PurchaseService purchaseService;
 
-    /** 采购单列表（支持状态 / 关键字过滤） */
+    /** Purchase order list (filter by status / keyword) */
     @GetMapping
     public List<PurchaseOrder> list(@RequestParam(required = false) String status,
                                     @RequestParam(required = false) String keyword) {
         return purchaseService.listPurchases(status, keyword);
     }
 
-    /** 采购单详情 + 明细 */
+    /** Purchase order detail + lines */
     @GetMapping("/{id}")
     public Map<String, Object> detail(@PathVariable Long id) {
         PurchaseOrder order = purchaseService.getPurchase(id);
         return Map.of("order", order, "items", purchaseService.listPurchaseItems(id));
     }
 
-    /** 新建采购单（下单不动库存） */
+    /** Create purchase order (no stock change) */
     @PostMapping
     public PurchaseOrder create(@RequestBody PurchaseOrderRequest request) {
         return purchaseService.createPurchase(request);
     }
 
-    /** 收货入库 */
+    /** Receive purchase order into inventory */
     @PostMapping("/{id}/receive")
     public Map<String, Object> receive(@PathVariable Long id) {
         purchaseService.receivePurchase(id);

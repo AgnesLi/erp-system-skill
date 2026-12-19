@@ -17,55 +17,59 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 库存业务服务。
+ * Inventory service.
  *
- * <p>参考实现：库存调整 + 库存预警查询。Agent 生成库存相关代码时应保持与此类
- * 相同的分层风格、事务边界和 BigDecimal 用法。
+ * <p>Reference implementation: inventory adjustment + low-stock alert query.
+ * Generated inventory code should keep the same layered style, transaction
+ * boundaries and BigDecimal usage.
  */
 @Service
 @RequiredArgsConstructor
 public class InventoryService {
+
+    private static final String DEFAULT_WAREHOUSE = "DEFAULT";
 
     private final InventoryMapper inventoryMapper;
     private final ItemMapper itemMapper;
     private final StockMoveMapper stockMoveMapper;
 
     // ============================================================
-    // 一、库存调整（手动盘盈 / 盘亏）
+    // 1. Inventory adjustment (manual surplus / shortage)
     // ============================================================
 
     /**
-     * 库存调整：把某个物料在指定仓库的库存直接设置为目标值，并写一条 adjust 流水。
+     * Adjust inventory to a target quantity for an item in a warehouse,
+     * and write an adjust stock move.
      *
-     * <p>关键约束：
+     * <p>Key constraints:
      * <ul>
-     *   <li>库存记录不存在则新建（quantity 初始为 0，再调整）</li>
-     *   <li>目标数量不能为负，否则抛异常</li>
-     *   <li>流水 quantity 记“变动量”（正为盘盈，负为盘亏），moveType=adjust</li>
-     *   <li>整个方法在一个事务内</li>
+     *   <li>Create the inventory record if absent (starts from 0, then adjusts)</li>
+     *   <li>Target quantity cannot be negative</li>
+     *   <li>Stock move quantity records the delta (positive surplus, negative shortage), moveType=adjust</li>
+     *   <li>The whole method runs in one transaction</li>
      * </ul>
      *
-     * @param itemId    物料ID
-     * @param warehouse 仓库名，传 null 时用"默认仓"
-     * @param targetQty 调整后的目标库存
-     * @param reason    调整原因（写入流水 refType 便于追溯，可空）
+     * @param itemId    item id
+     * @param warehouse warehouse name; null/blank falls back to "DEFAULT"
+     * @param targetQty target quantity after adjustment
+     * @param reason    adjustment reason (stored in refType for audit, optional)
      */
     @Transactional(rollbackFor = Exception.class)
     public Inventory adjustInventory(Long itemId, String warehouse,
                                      BigDecimal targetQty, String reason) {
         if (itemId == null) {
-            throw new IllegalArgumentException("物料ID不能为空");
+            throw new IllegalArgumentException("Item id must not be null");
         }
         if (targetQty == null || targetQty.compareTo(BigDecimal.ZERO) < 0) {
-            throw new IllegalArgumentException("目标库存不能为负: " + targetQty);
+            throw new IllegalArgumentException("Target quantity cannot be negative: " + targetQty);
         }
 
         Item item = itemMapper.selectById(itemId);
         if (item == null) {
-            throw new IllegalArgumentException("物料不存在: " + itemId);
+            throw new IllegalArgumentException("Item not found: " + itemId);
         }
 
-        String wh = (warehouse == null || warehouse.isBlank()) ? "默认仓" : warehouse;
+        String wh = (warehouse == null || warehouse.isBlank()) ? DEFAULT_WAREHOUSE : warehouse;
 
         Inventory inv = inventoryMapper.selectOne(
                 new LambdaQueryWrapper<Inventory>()
@@ -84,14 +88,14 @@ public class InventoryService {
         } else {
             diff = targetQty.subtract(inv.getQuantity());
             if (diff.compareTo(BigDecimal.ZERO) == 0) {
-                // 无变化，不写流水
+                // No change, do not write a stock move
                 return inv;
             }
             inv.setQuantity(targetQty);
             inventoryMapper.updateById(inv);
         }
 
-        // 写调整流水：quantity 记为变动量（盘盈为正，盘亏为负）
+        // Write adjust stock move: quantity is the delta (positive surplus, negative shortage)
         StockMove move = new StockMove();
         move.setItemId(itemId);
         move.setMoveType("adjust");
@@ -104,22 +108,24 @@ public class InventoryService {
     }
 
     // ============================================================
-    // 二、库存预警查询（低于安全库存）
+    // 2. Low-stock alert query (below safety stock)
     // ============================================================
 
     /**
-     * 查询所有低于安全库存的物料记录。
+     * Query all inventory records below safety stock.
      *
-     * <p>预警规则：quantity < safety_stock，且 safety_stock > 0（未设安全库存的不预警）。
-     * 按缺口比例（quantity / safety_stock）升序，缺口越大越靠前。
+     * <p>Alert rule: quantity < safety_stock AND safety_stock > 0
+     * (records without a configured safety stock are ignored).
+     * Sorted by shortage ratio (quantity / safety_stock) ascending,
+     * so the most urgent shortage comes first.
      */
     public List<Inventory> listLowStock() {
-        // 用 apply 写原生条件：quantity < safety_stock AND safety_stock > 0
+        // Native condition via apply: quantity < safety_stock AND safety_stock > 0
         List<Inventory> list = inventoryMapper.selectList(
                 new LambdaQueryWrapper<Inventory>()
                         .apply("quantity < safety_stock AND safety_stock > 0"));
 
-        // 按缺口比例升序（quantity/safety_stock 越小越紧急）
+        // Sort by shortage ratio ascending (lower quantity/safety_stock is more urgent)
         list.sort((a, b) -> {
             BigDecimal ra = ratio(a.getQuantity(), a.getSafetyStock());
             BigDecimal rb = ratio(b.getQuantity(), b.getSafetyStock());
@@ -128,7 +134,7 @@ public class InventoryService {
         return list;
     }
 
-    /** 安全比例 = quantity / safety_stock，safety_stock 为 0 时返回 1（视为不紧急）。 */
+    /** Safety ratio = quantity / safety_stock; returns 1 when safety_stock <= 0 (not urgent). */
     private BigDecimal ratio(BigDecimal qty, BigDecimal safety) {
         if (safety == null || safety.compareTo(BigDecimal.ZERO) <= 0) {
             return BigDecimal.ONE;
@@ -138,24 +144,25 @@ public class InventoryService {
     }
 
     /**
-     * 分页查询库存，支持按物料名/SKU 模糊过滤，供库存页面使用。
+     * Paginated inventory query with optional item name / SKU keyword filter,
+     * used by the inventory page.
      *
-     * @param page     页码（从 1 开始）
-     * @param size     每页条数
-     * @param keyword  物料名或 SKU 关键字，可空
+     * @param page    page number (starts from 1)
+     * @param size    page size
+     * @param keyword item name or SKU keyword, optional
      */
     public Page<Inventory> pageInventory(long page, long size, String keyword) {
         Page<Inventory> p = new Page<>(page, size);
         LambdaQueryWrapper<Inventory> wrapper = new LambdaQueryWrapper<>();
         if (keyword != null && !keyword.isBlank()) {
-            // 先按关键字查出物料ID，再用 in 过滤（避免跨表 join 的复杂 XML）
+            // Find matching item ids first, then filter with IN (avoids complex join XML)
             List<Item> items = itemMapper.selectList(
                     new LambdaQueryWrapper<Item>()
                             .like(Item::getName, keyword)
                             .or()
                             .like(Item::getSku, keyword));
             if (items.isEmpty()) {
-                return p; // 无匹配物料，返回空页
+                return p; // no matching items, return empty page
             }
             List<Long> ids = new ArrayList<>();
             for (Item it : items) {
@@ -168,12 +175,12 @@ public class InventoryService {
     }
 
     // ============================================================
-    // 三、单物料库存查询（供销售出库校验复用）
+    // 3. Single item inventory query (reused by sales shipping check)
     // ============================================================
 
-    /** 查询某物料在某仓库的当前库存，不存在返回 0。 */
+    /** Get current quantity for an item in a warehouse; returns 0 if absent. */
     public BigDecimal getQuantity(Long itemId, String warehouse) {
-        String wh = (warehouse == null || warehouse.isBlank()) ? "默认仓" : warehouse;
+        String wh = (warehouse == null || warehouse.isBlank()) ? DEFAULT_WAREHOUSE : warehouse;
         Inventory inv = inventoryMapper.selectOne(
                 new LambdaQueryWrapper<Inventory>()
                         .eq(Inventory::getItemId, itemId)

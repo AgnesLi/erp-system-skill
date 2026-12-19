@@ -17,7 +17,7 @@ public class InventoryController {
 
     private final InventoryService inventoryService;
 
-    /** 分页查询库存 */
+    /** Paginated inventory query */
     @GetMapping
     public Page<Inventory> page(@RequestParam(defaultValue = "1") long page,
                                 @RequestParam(defaultValue = "20") long size,
@@ -25,7 +25,7 @@ public class InventoryController {
         return inventoryService.pageInventory(page, size, keyword);
     }
 
-    /** 库存调整（盘盈/盘亏） */
+    /** Inventory adjustment (manual surplus / shortage) */
     @PostMapping("/adjust")
     public Inventory adjust(@RequestParam Long itemId,
                             @RequestParam(required = false) String warehouse,
@@ -34,13 +34,13 @@ public class InventoryController {
         return inventoryService.adjustInventory(itemId, warehouse, targetQty, reason);
     }
 
-    /** 低库存预警列表 */
+    /** Low-stock alert list */
     @GetMapping("/low-stock")
     public List<Inventory> lowStock() {
         return inventoryService.listLowStock();
     }
 
-    /** 单物料库存查询 */
+    /** Inventory quantity for a single item */
     @GetMapping("/quantity")
     public Map<String, Object> quantity(@RequestParam Long itemId,
                                         @RequestParam(required = false) String warehouse) {

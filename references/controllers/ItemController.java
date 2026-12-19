@@ -15,32 +15,32 @@ public class ItemController {
 
     private final ItemService itemService;
 
-    /** 新增 */
+    /** Create */
     @PostMapping
     public Item create(@RequestBody Item item) {
         return itemService.createItem(item);
     }
 
-    /** 修改 */
+    /** Update */
     @PutMapping("/{id}")
     public Item update(@PathVariable Long id, @RequestBody Item item) {
         return itemService.updateItem(id, item);
     }
 
-    /** 删除 */
+    /** Delete */
     @DeleteMapping("/{id}")
     public Map<String, Object> delete(@PathVariable Long id) {
         itemService.deleteItem(id);
         return Map.of("ok", true);
     }
 
-    /** 详情 */
+    /** Detail */
     @GetMapping("/{id}")
     public Item detail(@PathVariable Long id) {
         return itemService.getById(id);
     }
 
-    /** 分页 */
+    /** Paginated query */
     @GetMapping
     public Page<Item> page(@RequestParam(defaultValue = "1") long page,
                            @RequestParam(defaultValue = "20") long size,

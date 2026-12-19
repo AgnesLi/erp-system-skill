@@ -17,20 +17,21 @@ import java.util.Map;
 import java.util.stream.Collectors;
 
 /**
- * 全局异常处理器。
+ * Global exception handler.
  *
- * <p>把 Service 层抛出的业务异常、以及 Spring MVC 参数绑定异常，
- * 统一转成 4xx/5xx + 友好 JSON，避免默认的 500 堆栈直接暴露给前端。
+ * <p>Converts service-layer business exceptions and Spring MVC parameter
+ * binding exceptions into 4xx/5xx JSON responses, so default 500 stack traces
+ * are never exposed to the frontend.
  *
- * <p>状态码约定：
+ * <p>Status code conventions:
  * <ul>
- *   <li>400 Bad Request  —— 参数缺失、类型错误、ID 不合法</li>
- *   <li>409 Conflict     —— 业务状态冲突（库存不足、SKU 重复、单据状态不允许）</li>
- *   <li>500 Internal     —— 兜底，不暴露堆栈细节</li>
+ *   <li>400 Bad Request  - missing/invalid params, bad id</li>
+ *   <li>409 Conflict     - business state conflict (insufficient stock, duplicate SKU, invalid order status)</li>
+ *   <li>500 Internal     - fallback; never expose stack trace details</li>
  * </ul>
  *
- * <p>注意：本类只做"异常 → HTTP 响应"的转换，不吞异常。
- * 500 分支必须打印 error 日志，否则线上排错无迹可寻。
+ * <p>Note: this class only converts exceptions to HTTP responses; it never
+ * swallows them. The 500 branch must log at error level with stack trace.
  */
 @RestControllerAdvice
 public class GlobalExceptionHandler {
@@ -38,81 +39,81 @@ public class GlobalExceptionHandler {
     private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
 
     // ============================================================
-    // 业务异常（Service 层主动抛出）
+    // Business exceptions (thrown by the service layer)
     // ============================================================
 
-    /** 参数/ID 不合法 → 400。 */
+    /** Invalid argument / id -> 400. */
     @ExceptionHandler(IllegalArgumentException.class)
     @ResponseStatus(HttpStatus.BAD_REQUEST)
     public Map<String, Object> handleBadRequest(IllegalArgumentException e) {
-        log.warn("参数不合法: {}", e.getMessage());
-        return body("参数不合法: " + e.getMessage());
+        log.warn("Invalid argument: {}", e.getMessage());
+        return body("Invalid argument: " + e.getMessage());
     }
 
-    /** 业务状态冲突 → 409。库存不足、SKU 重复、单据状态不允许等都走这里。 */
+    /** Business state conflict -> 409. Insufficient stock, duplicate SKU, invalid order status. */
     @ExceptionHandler(IllegalStateException.class)
     @ResponseStatus(HttpStatus.CONFLICT)
     public Map<String, Object> handleConflict(IllegalStateException e) {
-        log.warn("业务状态冲突: {}", e.getMessage());
+        log.warn("Business conflict: {}", e.getMessage());
         return body(e.getMessage());
     }
 
     // ============================================================
-    // Spring MVC 参数绑定异常（Agent 生成 Controller 后常见）
+    // Spring MVC parameter binding exceptions
     // ============================================================
 
-    /** 缺少必填请求参数 → 400。 */
+    /** Missing required request parameter -> 400. */
     @ExceptionHandler(MissingServletRequestParameterException.class)
     @ResponseStatus(HttpStatus.BAD_REQUEST)
     public Map<String, Object> handleMissingParam(MissingServletRequestParameterException e) {
-        log.warn("缺少请求参数: {}", e.getParameterName());
-        return body("缺少必填参数: " + e.getParameterName());
+        log.warn("Missing request parameter: {}", e.getParameterName());
+        return body("Missing required parameter: " + e.getParameterName());
     }
 
-    /** 参数类型不匹配（如 id 传了字符串）→ 400。 */
+    /** Parameter type mismatch (e.g. non-numeric id) -> 400. */
     @ExceptionHandler(MethodArgumentTypeMismatchException.class)
     @ResponseStatus(HttpStatus.BAD_REQUEST)
     public Map<String, Object> handleTypeMismatch(MethodArgumentTypeMismatchException e) {
-        log.warn("参数类型错误: {} = {}", e.getName(), e.getValue());
-        return body("参数类型错误: " + e.getName());
+        log.warn("Parameter type mismatch: {} = {}", e.getName(), e.getValue());
+        return body("Invalid parameter type: " + e.getName());
     }
 
-    /** 请求体不是合法 JSON → 400。 */
+    /** Request body is not valid JSON -> 400. */
     @ExceptionHandler(HttpMessageNotReadableException.class)
     @ResponseStatus(HttpStatus.BAD_REQUEST)
     public Map<String, Object> handleNotReadable(HttpMessageNotReadableException e) {
-        log.warn("请求体解析失败: {}", e.getMessage());
-        return body("请求体格式错误，请检查 JSON");
+        log.warn("Request body parse failed: {}", e.getMessage());
+        return body("Malformed request body; please check JSON");
     }
 
-    /** @Valid 校验失败 → 400，收集所有字段错误。 */
+    /** @Valid validation failed -> 400; collect all field errors. */
     @ExceptionHandler(MethodArgumentNotValidException.class)
     @ResponseStatus(HttpStatus.BAD_REQUEST)
     public Map<String, Object> handleValidation(MethodArgumentNotValidException e) {
         String detail = e.getBindingResult().getFieldErrors().stream()
                 .map(fe -> fe.getField() + ": " + fe.getDefaultMessage())
                 .collect(Collectors.joining("; "));
-        log.warn("参数校验失败: {}", detail);
-        return body("参数校验失败: " + detail);
+        log.warn("Validation failed: {}", detail);
+        return body("Validation failed: " + detail);
     }
 
     // ============================================================
-    // 兜底
+    // Fallback
     // ============================================================
 
-    /** 未知异常 → 500。打印 error 日志，但不把堆栈返回给前端。 */
+    /** Unknown exception -> 500. Log error with stack trace, but do not return it to frontend. */
     @ExceptionHandler(Exception.class)
     @ResponseStatus(HttpStatus.INTERNAL_SERVER_ERROR)
     public Map<String, Object> handleOther(Exception e) {
-        log.error("服务器内部错误", e);
-        return body("服务器内部错误，请联系管理员");
+        log.error("Internal server error", e);
+        return body("Internal server error; please contact the administrator");
     }
 
     // ============================================================
-    // 统一响应体
+    // Unified error body
     // ============================================================
 
-    /** 统一错误响应结构：{ ok: false, message: "..." }。 */
+    /** Unified error response shape: { ok: false, message: "..." }. */
     private Map<String, Object> body(String message) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("ok", false);

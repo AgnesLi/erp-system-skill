@@ -1,150 +1,150 @@
 # Entities.md
 
-> Agent 生成实体类（`@Data` + `@TableName`）时的字段与约束契约。
-> 本文件是**唯一的字段真相来源**，Service 参考实现中的 getter/setter 均以此为准。
+> Field and constraint contract for the Agent when generating entity classes (`@Data` + `@TableName`).
+> This file is the **single source of truth** for fields; getters/setters in the Service reference implementations follow it.
 
 ---
 
-## 全局约定
+## Global Conventions
 
-| 约定 | 规则 |
-|------|------|
-| 主键 | `@TableId(type = IdType.AUTO)`，类型 `Long`；MySQL 用 `AUTO_INCREMENT`，PostgreSQL 用 `BIGSERIAL` |
-| 表名 | 用 `@TableName("xxx")` 显式声明，不依赖默认驼峰映射 |
-| 字段映射 | 开启 `map-underscore-to-camel-case: true`，Java 驼峰 ↔ 数据库下划线 |
-| 金额/数量 | 统一用 `BigDecimal`，**禁止** `double`/`float` |
-| 时间 | 统一用 `LocalDateTime`；MySQL `DATETIME`，PostgreSQL `TIMESTAMP` |
-| Lombok | 实体类用 `@Data`，不加 `@Builder`（避免 Agent 生成时遗漏必填字段校验） |
-| 数据库 | MySQL 8.0 / PostgreSQL 15+ 均支持，实体与 Mapper 代码保持一致，仅建表脚本和连接配置不同 |
-
----
-
-## 一、items（物料主数据）
-
-| 字段 | 类型 | 说明 |
-|------|------|------|
-| `id` | Long | 主键，自增 |
-| `sku` | String | 物料编码，**必填，全局唯一，最长 64** |
-| `name` | String | 物料名称，**必填，最长 128** |
-| `category` | String | 分类，可空 |
-| `unit` | String | 单位，可空，默认 `"个"` |
-| `costPrice` | BigDecimal | 成本价，**可空，为 null 时置 0，不允许负值** |
-| `salePrice` | BigDecimal | 销售价，**可空，为 null 时置 0，不允许负值** |
-| `createdAt` | LocalDateTime | 创建时间，数据库默认值 |
-
-**业务约束**
-- 删除前必须检查 `inventory` / `purchase_items` / `sales_items` 是否有引用，有引用则抛异常提示"停用"
-- 若需"停用"语义，先在表加 `active` 字段（MySQL `TINYINT` / PostgreSQL `SMALLINT`），提供 `disable` 接口，**不要直接删**有引用的物料
-- SKU 变更时需排除自身再查重
+| Convention | Rule |
+|------------|------|
+| Primary key | `@TableId(type = IdType.AUTO)`, type `Long`; MySQL uses `AUTO_INCREMENT`, PostgreSQL uses `BIGSERIAL` |
+| Table name | Declare explicitly with `@TableName("xxx")`; do not rely on default camel-case mapping |
+| Field mapping | Enable `map-underscore-to-camel-case: true`; Java camelCase <-> database snake_case |
+| Amounts/quantities | Always `BigDecimal`; **never** `double`/`float` |
+| Time | Always `LocalDateTime`; MySQL `DATETIME`, PostgreSQL `TIMESTAMP` |
+| Lombok | Entities use `@Data`; do not add `@Builder` (avoids missing required field validation in generated code) |
+| Database | Both MySQL 8.0 and PostgreSQL 15+ are supported; entity and mapper code stay identical; only schema scripts and connection config differ |
 
 ---
 
-## 二、inventory（库存）
+## 1. items (item master data)
 
-| 字段 | 类型 | 说明 |
-|------|------|------|
-| `id` | Long | 主键，自增 |
-| `itemId` | Long | 物料ID，外键 → items.id |
-| `warehouse` | String | 仓库名，默认 `"默认仓"` |
-| `quantity` | BigDecimal | 当前库存，**默认 0，不允许负值**（业务层保证） |
-| `safetyStock` | BigDecimal | 安全库存，默认 0 |
-| `updatedAt` | LocalDateTime | 更新时间，MySQL `ON UPDATE CURRENT_TIMESTAMP`；PostgreSQL 由触发器维护 |
+| Field | Type | Description |
+|-------|------|-------------|
+| `id` | Long | Primary key, auto-increment |
+| `sku` | String | Item code, **required, globally unique, max 64** |
+| `name` | String | Item name, **required, max 128** |
+| `category` | String | Category, nullable |
+| `unit` | String | Unit, nullable, default `"pcs"` |
+| `costPrice` | BigDecimal | Cost price, **nullable; defaults to 0 when null; must not be negative** |
+| `salePrice` | BigDecimal | Sale price, **nullable; defaults to 0 when null; must not be negative** |
+| `createdAt` | LocalDateTime | Created time, database default |
 
-**业务约束**
-- `(item_id, warehouse)` 联合唯一
-- 库存定位统一按 `物料 + 默认仓`，MVP 不做多仓
-- 低库存预警条件：`quantity < safety_stock AND safety_stock > 0`
-
----
-
-## 三、purchase_orders（采购单主表）
-
-| 字段 | 类型 | 说明 |
-|------|------|------|
-| `id` | Long | 主键，自增 |
-| `poNo` | String | 采购单号，**唯一** |
-| `supplier` | String | 供应商，必填 |
-| `status` | String | 状态：`draft` / `confirmed` / `received` / `cancelled`，默认 `draft` |
-| `totalAmount` | BigDecimal | 总金额，默认 0 |
-| `createdAt` | LocalDateTime | 创建时间 |
-
-**业务约束**
-- 只有 `draft` / `confirmed` 可收货；`received` 重复收货抛异常；`cancelled` 不可收货
-- 收货动作由 `PurchaseService.receivePurchase` 承担，**下单不动库存**
+**Business constraints**
+- Before deleting, check references in `inventory` / `purchase_items` / `sales_items`; if referenced, throw an exception suggesting "disable"
+- If a "disable" feature is needed, add an `active` column first (MySQL `TINYINT` / PostgreSQL `SMALLINT`) and provide a `disable` endpoint; **do not directly delete** referenced items
+- When changing SKU, exclude self before checking uniqueness
 
 ---
 
-## 四、purchase_items（采购明细）
+## 2. inventory (stock)
 
-| 字段 | 类型 | 说明 |
-|------|------|------|
-| `id` | Long | 主键，自增 |
-| `poId` | Long | 采购单ID，外键 → purchase_orders.id |
-| `itemId` | Long | 物料ID，外键 → items.id |
-| `quantity` | BigDecimal | 采购数量，必填 |
-| `price` | BigDecimal | 采购单价，必填 |
+| Field | Type | Description |
+|-------|------|-------------|
+| `id` | Long | Primary key, auto-increment |
+| `itemId` | Long | Item id, foreign key -> items.id |
+| `warehouse` | String | Warehouse name, default `"DEFAULT"` |
+| `quantity` | BigDecimal | Current stock, **default 0, must not be negative** (enforced by business layer) |
+| `safetyStock` | BigDecimal | Safety stock, default 0 |
+| `updatedAt` | LocalDateTime | Updated time; MySQL uses `ON UPDATE CURRENT_TIMESTAMP`; PostgreSQL uses a trigger |
 
----
-
-## 五、sales_orders（销售单主表）
-
-| 字段 | 类型 | 说明 |
-|------|------|------|
-| `id` | Long | 主键，自增 |
-| `soNo` | String | 销售单号，**唯一** |
-| `customer` | String | 客户，必填 |
-| `status` | String | 状态：`draft` / `confirmed` / `shipped` / `cancelled`，默认 `draft` |
-| `totalAmount` | BigDecimal | 总金额，默认 0 |
-| `createdAt` | LocalDateTime | 创建时间 |
-
-**业务约束**
-- 只有 `draft` / `confirmed` 可出库；`shipped` 重复出库抛异常；`cancelled` 不可出库
-- 出库前必须**两轮循环**：第一轮全量校验库存，第二轮扣减，禁止边校验边扣
+**Business constraints**
+- `(item_id, warehouse)` is unique together
+- Inventory lookup always uses `item + DEFAULT warehouse`; the MVP does not support multiple warehouses
+- Low-stock alert condition: `quantity < safety_stock AND safety_stock > 0`
 
 ---
 
-## 六、sales_items（销售明细）
+## 3. purchase_orders (purchase order header)
 
-| 字段 | 类型 | 说明 |
-|------|------|------|
-| `id` | Long | 主键，自增 |
-| `soId` | Long | 销售单ID，外键 → sales_orders.id |
-| `itemId` | Long | 物料ID，外键 → items.id |
-| `quantity` | BigDecimal | 销售数量，必填 |
-| `price` | BigDecimal | 销售单价，必填 |
+| Field | Type | Description |
+|-------|------|-------------|
+| `id` | Long | Primary key, auto-increment |
+| `poNo` | String | Purchase order no, **unique** |
+| `supplier` | String | Supplier, required |
+| `status` | String | Status: `draft` / `confirmed` / `received` / `cancelled`, default `draft` |
+| `totalAmount` | BigDecimal | Total amount, default 0 |
+| `createdAt` | LocalDateTime | Created time |
 
----
-
-## 七、stock_moves（库存流水）
-
-| 字段 | 类型 | 说明 |
-|------|------|------|
-| `id` | Long | 主键，自增 |
-| `itemId` | Long | 物料ID，外键 → items.id |
-| `moveType` | String | 变动类型：`in` / `out` / `adjust` |
-| `quantity` | BigDecimal | 变动量，**符号规则见下表** |
-| `refType` | String | 关联类型：`purchase` / `sales` / `manual` / `adjust:原因` |
-| `refId` | Long | 关联单据ID，可空 |
-| `createdAt` | LocalDateTime | 创建时间 |
-
-### ⚠️ quantity 符号规则（三种 moveType 语义不同，务必区分）
-
-| moveType | 场景 | quantity 符号 | 方向表达方式 |
-|----------|------|--------------|-------------|
-| `in` | 采购收货 | **恒为正**，表示入库量 | 由 moveType 表达"入库" |
-| `out` | 销售出库 | **恒为正**，表示出库量 | 由 moveType 表达"出库" |
-| `adjust` | 库存调整 | **记变动量**：盘盈为正，盘亏为负 | 符号本身表达方向 |
-
-**硬性约束**
-- `out` 的 quantity **不要**写成负数，与 `adjust` 的负数语义不同
-- 数据库**不要**给 `quantity` 加 `CHECK(quantity > 0)` 约束，否则 `adjust` 盘亏会失败
-- 实体类**不要**在 `quantity` 字段加 `@Positive` 校验，原因同上
+**Business constraints**
+- Only `draft` / `confirmed` can be received; receiving `received` throws; `cancelled` cannot be received
+- Receiving is handled by `PurchaseService.receivePurchase`; **creating an order does not change stock**
 
 ---
 
-## 八、实体类生成模板
+## 4. purchase_items (purchase order lines)
 
-Agent 生成每个实体时，按以下模板套用：
+| Field | Type | Description |
+|-------|------|-------------|
+| `id` | Long | Primary key, auto-increment |
+| `poId` | Long | Purchase order id, foreign key -> purchase_orders.id |
+| `itemId` | Long | Item id, foreign key -> items.id |
+| `quantity` | BigDecimal | Purchase quantity, required |
+| `price` | BigDecimal | Purchase unit price, required |
+
+---
+
+## 5. sales_orders (sales order header)
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `id` | Long | Primary key, auto-increment |
+| `soNo` | String | Sales order no, **unique** |
+| `customer` | String | Customer, required |
+| `status` | String | Status: `draft` / `confirmed` / `shipped` / `cancelled`, default `draft` |
+| `totalAmount` | BigDecimal | Total amount, default 0 |
+| `createdAt` | LocalDateTime | Created time |
+
+**Business constraints**
+- Only `draft` / `confirmed` can be shipped; shipping `shipped` throws; `cancelled` cannot be shipped
+- Before shipping, use **two passes**: first pass validates all stock, second pass deducts; never validate and deduct in one pass
+
+---
+
+## 6. sales_items (sales order lines)
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `id` | Long | Primary key, auto-increment |
+| `soId` | Long | Sales order id, foreign key -> sales_orders.id |
+| `itemId` | Long | Item id, foreign key -> items.id |
+| `quantity` | BigDecimal | Sales quantity, required |
+| `price` | BigDecimal | Sales unit price, required |
+
+---
+
+## 7. stock_moves (stock movement log)
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `id` | Long | Primary key, auto-increment |
+| `itemId` | Long | Item id, foreign key -> items.id |
+| `moveType` | String | Move type: `in` / `out` / `adjust` |
+| `quantity` | BigDecimal | Movement quantity, **see sign rules below** |
+| `refType` | String | Reference type: `purchase` / `sales` / `manual` / `adjust:reason` |
+| `refId` | Long | Related order id, nullable |
+| `createdAt` | LocalDateTime | Created time |
+
+### WARNING: quantity Sign Rules (three moveType semantics)
+
+| moveType | Scenario | quantity sign | Direction expressed by |
+|----------|----------|---------------|-----------------------|
+| `in` | Purchase receiving | **Always positive**, the received quantity | moveType itself ("in") |
+| `out` | Sales shipping | **Always positive**, the shipped quantity | moveType itself ("out") |
+| `adjust` | Inventory adjustment | **Delta**: positive for surplus, negative for shortage | The sign itself |
+
+**Hard constraints**
+- `out` quantity must **not** be negative; it is semantically different from negative `adjust`
+- Do **not** add a database `CHECK(quantity > 0)` on `quantity`; otherwise negative `adjust` moves fail
+- Do **not** add `@Positive` to the entity `quantity` field, for the same reason
+
+---
+
+## 8. Entity Class Template
+
+When generating each entity, follow this template:
 
 ```java
 package com.example.erp.entity;
@@ -172,17 +172,17 @@ public class Inventory {
 }
 ```
 
-> 上例以 `Inventory` 为例，其余实体按对应字段表套用同一模板。`@Data` 自动生成 getter/setter，Service 参考实现中的 `getXxx()` / `setXxx()` 即来源于此。
+> The example uses `Inventory`; apply the same template to other entities based on their field tables. `@Data` generates getters/setters, which are the `getXxx()` / `setXxx()` methods used by the Service reference implementations.
 
 ---
 
-## 九、Service 参考实现的字段依赖索引
+## 9. Service Reference Field Dependency Index
 
-方便 Agent 交叉核对，以下是各 Service 引用到的实体字段：
+For cross-checking, here are the entity fields referenced by each Service:
 
-| Service | 引用实体.字段 |
-|---------|-------------|
-| `ItemService` | `Item.sku/name/unit/costPrice/salePrice`；`Inventory.itemId`；`PurchaseItem.itemId`；`SalesItem.itemId` |
-| `PurchaseService` | `PurchaseOrder.status/poNo`；`PurchaseItem.poId/itemId/quantity`；`Inventory.itemId/warehouse/quantity/safetyStock`；`StockMove.*` |
-| `InventoryService` | `Inventory.itemId/warehouse/quantity/safetyStock`；`Item.name/sku`；`StockMove.itemId/moveType/quantity/refType/refId` |
-| `SalesService` | `SalesOrder.status/soNo`；`SalesItem.soId/itemId/quantity`；`Inventory.itemId/warehouse/quantity`；`StockMove.*` |
+| Service | Referenced entity fields |
+|---------|--------------------------|
+| `ItemService` | `Item.sku/name/unit/costPrice/salePrice`; `Inventory.itemId`; `PurchaseItem.itemId`; `SalesItem.itemId` |
+| `PurchaseService` | `PurchaseOrder.status/poNo`; `PurchaseItem.poId/itemId/quantity`; `Inventory.itemId/warehouse/quantity/safetyStock`; `StockMove.*` |
+| `InventoryService` | `Inventory.itemId/warehouse/quantity/safetyStock`; `Item.name/sku`; `StockMove.itemId/moveType/quantity/refType/refId` |
+| `SalesService` | `SalesOrder.status/soNo`; `SalesItem.soId/itemId/quantity`; `Inventory.itemId/warehouse/quantity`; `StockMove.*` |

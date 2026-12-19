@@ -24,14 +24,17 @@ import java.util.List;
 import java.util.concurrent.ThreadLocalRandom;
 
 /**
- * 采购业务服务。
+ * Purchase service.
  *
- * <p>参考实现：采购收货入库。Agent 生成其他模块（销售出库、库存调整）时，
- * 应保持与此类相同的分层风格和事务边界。
+ * <p>Reference implementation: purchase receiving into inventory. Other modules
+ * (sales shipping, inventory adjustment) should keep the same layered style
+ * and transaction boundaries.
  */
 @Service
 @RequiredArgsConstructor
 public class PurchaseService {
+
+    private static final String DEFAULT_WAREHOUSE = "DEFAULT";
 
     private final PurchaseOrderMapper purchaseOrderMapper;
     private final PurchaseItemMapper purchaseItemMapper;
@@ -40,20 +43,20 @@ public class PurchaseService {
     private final ItemMapper itemMapper;
 
     // ============================================================
-    // 采购单创建 / 查询（供前端可视化管理页面使用）
+    // Purchase order create / query (used by the frontend UI)
     // ============================================================
 
-    /** 新建采购单：校验明细与物料，计算总金额，初始状态固定为 draft，下单不动库存。 */
+    /** Create a purchase order: validate lines/items, compute total, status fixed to draft, no stock change. */
     @Transactional(rollbackFor = Exception.class)
     public PurchaseOrder createPurchase(PurchaseOrderRequest request) {
         if (request == null) {
-            throw new IllegalArgumentException("请求体不能为空");
+            throw new IllegalArgumentException("Request body must not be empty");
         }
         if (request.getSupplier() == null || request.getSupplier().isBlank()) {
-            throw new IllegalArgumentException("供应商不能为空");
+            throw new IllegalArgumentException("Supplier must not be empty");
         }
         if (request.getItems() == null || request.getItems().isEmpty()) {
-            throw new IllegalArgumentException("采购明细不能为空");
+            throw new IllegalArgumentException("Purchase order lines must not be empty");
         }
 
         String poNo = request.getPoNo() == null || request.getPoNo().isBlank()
@@ -62,7 +65,7 @@ public class PurchaseService {
         Long dup = purchaseOrderMapper.selectCount(
                 new LambdaQueryWrapper<PurchaseOrder>().eq(PurchaseOrder::getPoNo, poNo));
         if (dup != null && dup > 0) {
-            throw new IllegalStateException("采购单号已存在: " + poNo);
+            throw new IllegalStateException("Purchase order no already exists: " + poNo);
         }
 
         BigDecimal total = BigDecimal.ZERO;
@@ -71,7 +74,7 @@ public class PurchaseService {
             validateLine(line);
             Item item = itemMapper.selectById(line.getItemId());
             if (item == null) {
-                throw new IllegalArgumentException("物料不存在: " + line.getItemId());
+                throw new IllegalArgumentException("Item not found: " + line.getItemId());
             }
             total = total.add(line.getQuantity().multiply(line.getPrice()));
             PurchaseItem entity = new PurchaseItem();
@@ -95,7 +98,7 @@ public class PurchaseService {
         return purchaseOrderMapper.selectById(po.getId());
     }
 
-    /** 查询采购单列表，支持按状态过滤、按单号/供应商模糊搜索。 */
+    /** List purchase orders with optional status filter and keyword search on no/supplier. */
     public List<PurchaseOrder> listPurchases(String status, String keyword) {
         LambdaQueryWrapper<PurchaseOrder> wrapper = new LambdaQueryWrapper<>();
         if (status != null && !status.isBlank()) {
@@ -110,16 +113,16 @@ public class PurchaseService {
         return purchaseOrderMapper.selectList(wrapper);
     }
 
-    /** 查询采购单详情，不存在抛异常。 */
+    /** Get a purchase order by id; throw if not found. */
     public PurchaseOrder getPurchase(Long poId) {
         PurchaseOrder po = purchaseOrderMapper.selectById(poId);
         if (po == null) {
-            throw new IllegalArgumentException("采购单不存在: " + poId);
+            throw new IllegalArgumentException("Purchase order not found: " + poId);
         }
         return po;
     }
 
-    /** 查询采购单明细行。 */
+    /** List lines of a purchase order. */
     public List<PurchaseItem> listPurchaseItems(Long poId) {
         return purchaseItemMapper.selectList(
                 new LambdaQueryWrapper<PurchaseItem>()
@@ -129,13 +132,13 @@ public class PurchaseService {
 
     private void validateLine(PurchaseOrderRequest.Line line) {
         if (line == null || line.getItemId() == null) {
-            throw new IllegalArgumentException("采购明细物料ID不能为空");
+            throw new IllegalArgumentException("Purchase line item id must not be null");
         }
         if (line.getQuantity() == null || line.getQuantity().compareTo(BigDecimal.ZERO) <= 0) {
-            throw new IllegalArgumentException("采购数量必须大于 0");
+            throw new IllegalArgumentException("Purchase quantity must be greater than 0");
         }
         if (line.getPrice() == null || line.getPrice().compareTo(BigDecimal.ZERO) < 0) {
-            throw new IllegalArgumentException("采购单价不能为负数");
+            throw new IllegalArgumentException("Purchase unit price cannot be negative");
         }
     }
 
@@ -146,27 +149,28 @@ public class PurchaseService {
     }
 
     /**
-     * 采购收货：把采购明细数量累加进库存，写流水，最后把单据置为 received。
+     * Receive a purchase order: add line quantities to inventory, write stock
+     * moves, then mark the order as received.
      *
-     * <p>关键约束：
+     * <p>Key constraints:
      * <ul>
-     *   <li>只有 draft/confirmed 状态可收货，已收货或已取消抛异常</li>
-     *   <li>库存不存在则新建，存在则累加（按 物料 + 默认仓 定位）</li>
-     *   <li>每次库存变动必须写一条 stock_moves 流水</li>
-     *   <li>整个方法在一个事务内，任一步失败全部回滚</li>
+     *   <li>Only draft/confirmed orders can be received; received/cancelled throw</li>
+     *   <li>Create inventory row if absent, otherwise accumulate (item + DEFAULT warehouse)</li>
+     *   <li>Every inventory change must write a stock_moves row</li>
+     *   <li>The whole method runs in one transaction; any failure rolls back all</li>
      * </ul>
      */
     @Transactional(rollbackFor = Exception.class)
     public void receivePurchase(Long poId) {
         PurchaseOrder po = purchaseOrderMapper.selectById(poId);
         if (po == null) {
-            throw new IllegalArgumentException("采购单不存在: " + poId);
+            throw new IllegalArgumentException("Purchase order not found: " + poId);
         }
         if ("received".equals(po.getStatus())) {
-            throw new IllegalStateException("采购单已收货，不可重复操作: " + po.getPoNo());
+            throw new IllegalStateException("Purchase order already received: " + po.getPoNo());
         }
         if ("cancelled".equals(po.getStatus())) {
-            throw new IllegalStateException("采购单已取消，不可收货: " + po.getPoNo());
+            throw new IllegalStateException("Purchase order is cancelled and cannot be received: " + po.getPoNo());
         }
 
         List<PurchaseItem> lines = purchaseItemMapper.selectList(
@@ -174,7 +178,7 @@ public class PurchaseService {
                         .eq(PurchaseItem::getPoId, poId));
 
         if (lines.isEmpty()) {
-            throw new IllegalStateException("采购单无明细，无法收货: " + po.getPoNo());
+            throw new IllegalStateException("Purchase order has no lines and cannot be received: " + po.getPoNo());
         }
 
         for (PurchaseItem line : lines) {
@@ -186,17 +190,17 @@ public class PurchaseService {
         purchaseOrderMapper.updateById(po);
     }
 
-    /** 按 物料 + 默认仓 定位库存，存在则累加，不存在则插入。 */
+    /** Locate inventory by item + DEFAULT warehouse; accumulate if present, insert if absent. */
     private void upsertInventory(Long itemId, BigDecimal qty) {
         Inventory inv = inventoryMapper.selectOne(
                 new LambdaQueryWrapper<Inventory>()
                         .eq(Inventory::getItemId, itemId)
-                        .eq(Inventory::getWarehouse, "默认仓"));
+                        .eq(Inventory::getWarehouse, DEFAULT_WAREHOUSE));
 
         if (inv == null) {
             inv = new Inventory();
             inv.setItemId(itemId);
-            inv.setWarehouse("默认仓");
+            inv.setWarehouse(DEFAULT_WAREHOUSE);
             inv.setQuantity(qty);
             inv.setSafetyStock(BigDecimal.ZERO);
             inventoryMapper.insert(inv);
@@ -206,7 +210,7 @@ public class PurchaseService {
         }
     }
 
-    /** 写一条库存流水，供审计与对账使用。 */
+    /** Write one stock move for audit and reconciliation. */
     private void writeStockMove(Long itemId, String moveType, BigDecimal qty,
                                 String refType, Long refId) {
         StockMove move = new StockMove();

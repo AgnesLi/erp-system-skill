@@ -24,14 +24,17 @@ import java.util.List;
 import java.util.concurrent.ThreadLocalRandom;
 
 /**
- * 销售业务服务。
+ * Sales service.
  *
- * <p>参考实现：销售出库。与 PurchaseService 对称——采购收货加库存，销售出库减库存，
- * 且出库前必须校验库存充足，禁止负库存。
+ * <p>Reference implementation: sales shipping. Symmetric to PurchaseService:
+ * purchase receiving adds stock, sales shipping subtracts stock, and stock
+ * sufficiency must be checked before shipping; negative stock is forbidden.
  */
 @Service
 @RequiredArgsConstructor
 public class SalesService {
+
+    private static final String DEFAULT_WAREHOUSE = "DEFAULT";
 
     private final SalesOrderMapper salesOrderMapper;
     private final SalesItemMapper salesItemMapper;
@@ -40,20 +43,20 @@ public class SalesService {
     private final ItemMapper itemMapper;
 
     // ============================================================
-    // 销售单创建 / 查询（供前端可视化管理页面使用）
+    // Sales order create / query (used by the frontend UI)
     // ============================================================
 
-    /** 新建销售单：校验明细与物料，计算总金额，初始状态固定为 draft，下单不动库存。 */
+    /** Create a sales order: validate lines/items, compute total, status fixed to draft, no stock change. */
     @Transactional(rollbackFor = Exception.class)
     public SalesOrder createSales(SalesOrderRequest request) {
         if (request == null) {
-            throw new IllegalArgumentException("请求体不能为空");
+            throw new IllegalArgumentException("Request body must not be empty");
         }
         if (request.getCustomer() == null || request.getCustomer().isBlank()) {
-            throw new IllegalArgumentException("客户不能为空");
+            throw new IllegalArgumentException("Customer must not be empty");
         }
         if (request.getItems() == null || request.getItems().isEmpty()) {
-            throw new IllegalArgumentException("销售明细不能为空");
+            throw new IllegalArgumentException("Sales order lines must not be empty");
         }
 
         String soNo = request.getSoNo() == null || request.getSoNo().isBlank()
@@ -62,7 +65,7 @@ public class SalesService {
         Long dup = salesOrderMapper.selectCount(
                 new LambdaQueryWrapper<SalesOrder>().eq(SalesOrder::getSoNo, soNo));
         if (dup != null && dup > 0) {
-            throw new IllegalStateException("销售单号已存在: " + soNo);
+            throw new IllegalStateException("Sales order no already exists: " + soNo);
         }
 
         BigDecimal total = BigDecimal.ZERO;
@@ -71,7 +74,7 @@ public class SalesService {
             validateLine(line);
             Item item = itemMapper.selectById(line.getItemId());
             if (item == null) {
-                throw new IllegalArgumentException("物料不存在: " + line.getItemId());
+                throw new IllegalArgumentException("Item not found: " + line.getItemId());
             }
             total = total.add(line.getQuantity().multiply(line.getPrice()));
             SalesItem entity = new SalesItem();
@@ -95,7 +98,7 @@ public class SalesService {
         return salesOrderMapper.selectById(so.getId());
     }
 
-    /** 查询销售单列表，支持按状态过滤、按单号/客户模糊搜索。 */
+    /** List sales orders with optional status filter and keyword search on no/customer. */
     public List<SalesOrder> listSales(String status, String keyword) {
         LambdaQueryWrapper<SalesOrder> wrapper = new LambdaQueryWrapper<>();
         if (status != null && !status.isBlank()) {
@@ -110,16 +113,16 @@ public class SalesService {
         return salesOrderMapper.selectList(wrapper);
     }
 
-    /** 查询销售单详情，不存在抛异常。 */
+    /** Get a sales order by id; throw if not found. */
     public SalesOrder getSales(Long soId) {
         SalesOrder so = salesOrderMapper.selectById(soId);
         if (so == null) {
-            throw new IllegalArgumentException("销售单不存在: " + soId);
+            throw new IllegalArgumentException("Sales order not found: " + soId);
         }
         return so;
     }
 
-    /** 查询销售单明细行。 */
+    /** List lines of a sales order. */
     public List<SalesItem> listSalesItems(Long soId) {
         return salesItemMapper.selectList(
                 new LambdaQueryWrapper<SalesItem>()
@@ -129,13 +132,13 @@ public class SalesService {
 
     private void validateLine(SalesOrderRequest.Line line) {
         if (line == null || line.getItemId() == null) {
-            throw new IllegalArgumentException("销售明细物料ID不能为空");
+            throw new IllegalArgumentException("Sales line item id must not be null");
         }
         if (line.getQuantity() == null || line.getQuantity().compareTo(BigDecimal.ZERO) <= 0) {
-            throw new IllegalArgumentException("销售数量必须大于 0");
+            throw new IllegalArgumentException("Sales quantity must be greater than 0");
         }
         if (line.getPrice() == null || line.getPrice().compareTo(BigDecimal.ZERO) < 0) {
-            throw new IllegalArgumentException("销售单价不能为负数");
+            throw new IllegalArgumentException("Sales unit price cannot be negative");
         }
     }
 
@@ -146,27 +149,28 @@ public class SalesService {
     }
 
     /**
-     * 销售出库：扣减库存、写 out 流水，最后把单据置为 shipped。
+     * Ship a sales order: subtract inventory, write out stock moves, then mark
+     * the order as shipped.
      *
-     * <p>关键约束（与采购收货对称）：
+     * <p>Key constraints (symmetric to purchase receiving):
      * <ul>
-     *   <li>只有 draft/confirmed 状态可出库，已出库或已取消抛异常</li>
-     *   <li>出库前逐行校验库存：inventory.quantity < 出库数量则抛异常，禁止负库存</li>
-     *   <li>库存按 物料 + 默认仓 定位，扣减后写 stock_moves 流水（moveType=out）</li>
-     *   <li>整个方法在一个事务内，任一行库存不足则全部回滚</li>
+     *   <li>Only draft/confirmed orders can ship; shipped/cancelled throw</li>
+     *   <li>Validate every line first: inventory.quantity < required throws; no negative stock</li>
+     *   <li>Inventory located by item + DEFAULT warehouse; write stock_moves with moveType=out</li>
+     *   <li>The whole method runs in one transaction; any shortage rolls back all</li>
      * </ul>
      */
     @Transactional(rollbackFor = Exception.class)
     public void shipSales(Long soId) {
         SalesOrder so = salesOrderMapper.selectById(soId);
         if (so == null) {
-            throw new IllegalArgumentException("销售单不存在: " + soId);
+            throw new IllegalArgumentException("Sales order not found: " + soId);
         }
         if ("shipped".equals(so.getStatus())) {
-            throw new IllegalStateException("销售单已出库，不可重复操作: " + so.getSoNo());
+            throw new IllegalStateException("Sales order already shipped: " + so.getSoNo());
         }
         if ("cancelled".equals(so.getStatus())) {
-            throw new IllegalStateException("销售单已取消，不可出库: " + so.getSoNo());
+            throw new IllegalStateException("Sales order is cancelled and cannot ship: " + so.getSoNo());
         }
 
         List<SalesItem> lines = salesItemMapper.selectList(
@@ -174,22 +178,22 @@ public class SalesService {
                         .eq(SalesItem::getSoId, soId));
 
         if (lines.isEmpty()) {
-            throw new IllegalStateException("销售单无明细，无法出库: " + so.getSoNo());
+            throw new IllegalStateException("Sales order has no lines and cannot ship: " + so.getSoNo());
         }
 
-        // 第一轮：全部校验，任何一行不足立即失败，不产生任何库存变动
+        // First pass: validate all lines; any shortage fails before any stock change
         for (SalesItem line : lines) {
             Inventory inv = findInventory(line.getItemId());
             BigDecimal available = inv == null ? BigDecimal.ZERO : inv.getQuantity();
             if (available.compareTo(line.getQuantity()) < 0) {
                 throw new IllegalStateException(
-                        "库存不足，物料ID=" + line.getItemId()
-                                + "，可用=" + available
-                                + "，需求=" + line.getQuantity());
+                        "Insufficient stock for itemId=" + line.getItemId()
+                                + ", available=" + available
+                                + ", required=" + line.getQuantity());
             }
         }
 
-        // 第二轮：全部扣减并写流水
+        // Second pass: subtract all quantities and write stock moves
         for (SalesItem line : lines) {
             Inventory inv = findInventory(line.getItemId());
             inv.setQuantity(inv.getQuantity().subtract(line.getQuantity()));
@@ -201,15 +205,15 @@ public class SalesService {
         salesOrderMapper.updateById(so);
     }
 
-    /** 按 物料 + 默认仓 定位库存记录，不存在返回 null。 */
+    /** Locate inventory by item + DEFAULT warehouse; returns null if absent. */
     private Inventory findInventory(Long itemId) {
         return inventoryMapper.selectOne(
                 new LambdaQueryWrapper<Inventory>()
                         .eq(Inventory::getItemId, itemId)
-                        .eq(Inventory::getWarehouse, "默认仓"));
+                        .eq(Inventory::getWarehouse, DEFAULT_WAREHOUSE));
     }
 
-    /** 写一条库存流水，供审计与对账使用。 */
+    /** Write one stock move for audit and reconciliation. */
     private void writeStockMove(Long itemId, String moveType, BigDecimal qty,
                                 String refType, Long refId) {
         StockMove move = new StockMove();

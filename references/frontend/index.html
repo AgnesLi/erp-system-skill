@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>ERP-Lite 进销存</title>
+    <title>ERP-Lite</title>
     <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
@@ -13,52 +13,53 @@
             <div class="brand-mark">E</div>
             <div>
                 <h1>ERP-Lite</h1>
-                <span>简易进销存系统</span>
+                <span data-i18n="brand.subtitle">Simple ERP System</span>
             </div>
         </div>
 
         <nav class="nav" id="nav">
             <button class="nav-item active" data-page="dashboard">
-                <span class="nav-icon">◈</span>
-                <span>业务概览</span>
+                <span class="nav-icon">D</span>
+                <span data-i18n="nav.dashboard">Dashboard</span>
             </button>
             <button class="nav-item" data-page="items">
-                <span class="nav-icon">▦</span>
-                <span>物料管理</span>
+                <span class="nav-icon">#</span>
+                <span data-i18n="nav.items">Items</span>
             </button>
             <button class="nav-item" data-page="inventory">
-                <span class="nav-icon">◫</span>
-                <span>库存管理</span>
+                <span class="nav-icon">I</span>
+                <span data-i18n="nav.inventory">Inventory</span>
             </button>
             <button class="nav-item" data-page="purchases">
-                <span class="nav-icon">↧</span>
-                <span>采购管理</span>
+                <span class="nav-icon">P</span>
+                <span data-i18n="nav.purchases">Purchases</span>
             </button>
             <button class="nav-item" data-page="sales">
-                <span class="nav-icon">↥</span>
-                <span>销售管理</span>
+                <span class="nav-icon">S</span>
+                <span data-i18n="nav.sales">Sales</span>
             </button>
         </nav>
 
         <div class="sidebar-footer">
             <span class="status-dot"></span>
-            Spring Boot · 进销存闭环
+            <span data-i18n="footer.tagline">Spring Boot - Order to Stock</span>
         </div>
     </aside>
 
     <main class="main">
         <header class="topbar">
             <div>
-                <h2 id="pageTitle">业务概览</h2>
-                <p id="pageSubtitle">查看库存健康度与近期单据动态</p>
+                <h2 id="pageTitle">Dashboard</h2>
+                <p id="pageSubtitle">Monitor stock health and recent orders</p>
             </div>
             <div class="topbar-actions">
-                <button class="btn btn-ghost" id="refreshBtn" type="button">↻ 刷新</button>
+                <button class="btn btn-ghost" id="langBtn" type="button" data-i18n="lang.switch" title="Switch language">&#20013;&#25991;</button>
+                <button class="btn btn-ghost" id="refreshBtn" type="button" data-i18n="common.refresh">Refresh</button>
             </div>
         </header>
 
         <section class="content" id="pageContent">
-            <div class="loading-box">正在加载数据...</div>
+            <div class="loading-box" data-i18n="common.loading">Loading data...</div>
         </section>
     </main>
 </div>
@@ -66,6 +67,7 @@
 <div class="modal-backdrop hidden" id="modalRoot"></div>
 <div class="toast-root" id="toastRoot"></div>
 
+<script src="/i18n.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>

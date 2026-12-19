@@ -185,6 +185,12 @@ textarea {
     font-size: 13px;
 }
 
+.topbar-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
 .content {
     padding: 6px 30px 36px;
     display: flex;

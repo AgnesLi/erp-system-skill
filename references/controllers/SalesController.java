@@ -16,27 +16,27 @@ public class SalesController {
 
     private final SalesService salesService;
 
-    /** 销售单列表（支持状态 / 关键字过滤） */
+    /** Sales order list (filter by status / keyword) */
     @GetMapping
     public List<SalesOrder> list(@RequestParam(required = false) String status,
                                  @RequestParam(required = false) String keyword) {
         return salesService.listSales(status, keyword);
     }
 
-    /** 销售单详情 + 明细 */
+    /** Sales order detail + lines */
     @GetMapping("/{id}")
     public Map<String, Object> detail(@PathVariable Long id) {
         SalesOrder order = salesService.getSales(id);
         return Map.of("order", order, "items", salesService.listSalesItems(id));
     }
 
-    /** 新建销售单（下单不动库存） */
+    /** Create sales order (no stock change) */
     @PostMapping
     public SalesOrder create(@RequestBody SalesOrderRequest request) {
         return salesService.createSales(request);
     }
 
-    /** 销售出库 */
+    /** Ship sales order from inventory */
     @PostMapping("/{id}/ship")
     public Map<String, Object> ship(@PathVariable Long id) {
         salesService.shipSales(id);
